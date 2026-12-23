@@ -7,9 +7,11 @@
     "dev": "vite --host 127.0.0.1 --port 5182 --strictPort",
     "blood": "mkdir -p .work && blood build dax_web --target wasm32-unknown-unknown --emit cdylib --release --opt 3 -o .work/raw.wasm && wasm-opt .work/raw.wasm --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --asyncify --pass-arg=asyncify-imports@env.next_frame -o public/finding-dax.wasm",
     "build": "node scripts/build.mjs",
-    "preview": "vite preview --host 127.0.0.1"
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "npm run build && playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "binaryen": "134.0.0",
     "vite": "^8.4.5"
   }

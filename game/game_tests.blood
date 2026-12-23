@@ -1,0 +1,171 @@
+namespace finding_dax
+
+test "a swimmer can keep all three hearts, collect 69 pearls and hear the ending" {
+    for fps in [24u32,48u32,60u32] {
+        let s=floats(128)
+        start(mut s.items.view_of_mut(),0)
+        let cues=[0u32;13]
+        let last=0u32
+        for j in 0u32..59*fps {
+            let y=route(s[AGE]+0.102)
+            let axis=if y>s[Y] { 1.0f32 } else { -1.0f32 }
+            let target=if fps==60 { -1.0f32 } else { y }
+            tick(mut s.items.view_of_mut(),1.0/fps.to_f32(),WORLD,axis,target,0)
+            for bit in 0u32..13 {
+                if (s[FX].to_u32()&(1u32<<bit))!=0 {
+                    cues[bit.to_u64()]+=1
+                    last=((last&255)<<4)|bit
+                }
+            }
+            assert s[MODE]!=CAUGHT
+        }
+        assert s[MODE]==END && s[LIVES]==3.0 && s[SCORE]==69.0
+        assert s[RED]==0.0
+        assert cues[4]==3 && cues[5]==4
+        assert cues[10]==1 && cues[11]==1 && cues[12]==1
+        assert last==0x598
+    }
+}
+
+test "idle loses, dash protects, staying in the targeted lane costs a heart" {
+    let s=floats(128)
+    start(mut s.items.view_of_mut(),1)
+    for i in 0u32..480 { tick(mut s.items.view_of_mut(),1.0/60.0,WORLD,0.0,-1.0,0) }
+    assert s[MODE]==CAUGHT && s[LIVES]==0.0
+    start(mut s.items.view_of_mut(),1)
+    for i in 0u32..207 {
+        tick(mut s.items.view_of_mut(),1.0/60.0,WORLD,0.0,-1.0,if i>=176 {1} else {0})
+    }
+    assert s[LIVES]==3.0 && s[KICK]>1.7 && s[KICK]<1.9
+    start(mut s.items.view_of_mut(),1)
+    for i in 0u32..453 {
+        let y=route(s[AGE]+0.09)
+        tick(mut s.items.view_of_mut(),1.0/60.0,WORLD,0.0,y,0)
+    }
+    for i in 0u32..95 { tick(mut s.items.view_of_mut(),1.0/60.0,WORLD,0.0,-1.0,0) }
+    assert s[LIVES]==2.0 && s[BITE]>0.9
+}
+
+test "start, skip, pause, mute and retry work with input actions and pointer" {
+    let g=Game.new()
+    let c=Controls.new()
+    c.press=true
+    assert g.input(c,0.0) && g.state[MODE]==INTRO
+    g.state[AGE]=1.0
+    assert g.input(c,0.0) && g.state[MODE]==RUN
+    let up=Controls.new()
+    up.axis=1.0
+    let _=g.input(up,0.1)
+    assert g.state[Y]>500.0
+    let pause=Controls.new()
+    pause.click(RUN,false,PAUSE_X,TOOLS_Y)
+    let _=g.input(pause,0.1)
+    let t=g.state[AGE]
+    let mute=Controls.new()
+    mute.mute=true
+    let _=g.input(mute,0.1)
+    assert g.muted && g.paused && g.state[AGE]==t
+    let _=g.input(c,0.1)
+    assert !g.paused && g.state[KICK]==0.0
+    g.state[MODE]=CAUGHT
+    g.state[AGE]=1.4
+    g.state[SCORE]=17.0
+    let retry=Controls.new()
+    retry.click(CAUGHT,false,MID,640.0)
+    assert g.input(retry,0.0) && g.state[SCORE]==0.0 && g.state[MODE]==RUN
+    assert g.muted
+}
+
+priv fn slot(i: u32) -> u64 { SLOTS.to_u64()+STRIDE*(i*COPIES).to_u64() }
+priv fn expression(t: f32, lip: f32) -> Vec<f32> {
+    let s=floats(128)
+    start(mut s.items.view_of_mut(),0)
+    s[MODE]=FINALE
+    s[AGE]=t
+    s[CLOCK]=43.33+t
+    let data=floats(slot(SLOTS))
+    stage(s,mut data.items.view_of_mut(),WORLD,lip)
+    data
+}
+test "the mask stays on the skull, speech animates the jaw and blood leaves the mouth after the bite" {
+    let quiet=expression(1.8,0.0)
+    let loud=expression(1.8,0.84)
+    for i in 0u64..12 {
+        assert loud[slot(FACE)+i]==quiet[slot(FACE)+i]
+        assert loud[slot(FACE)+i]==loud[slot(SHARK)+i]
+    }
+    for i in 0u64..16 { assert loud[slot(UPPER)+i]==loud[slot(LOWER)+i] }
+    let jaw=slot(UPPER)+12
+    assert loud[jaw]>quiet[jaw]+0.4
+    assert expression(6.6,0.0)[jaw+1]==1.0
+    assert expression(7.7,0.0)[jaw+3]==1.0
+    assert expression(8.64,0.0)[jaw]==1.0
+    assert expression(8.92,0.0)[jaw]==0.0
+    let spray=SPRAY.to_u64()
+    assert expression(8.94,0.0)[spray]==0.0
+    let jet=expression(9.14,0.0)
+    let drift=expression(9.57,0.0)
+    assert jet[spray]>0.0 && jet[jaw]>0.3 && jet[jaw+1]<0.0
+    assert drift[spray]>0.0 && drift[spray]<jet[spray] && drift[jaw]==0.0
+    assert expression(10.14,0.0)[spray]==0.0
+    assert expression(10.2,0.0)[jaw+1]<0.0
+}
+
+test "the two dental arches keep their topology across expressions" {
+    for id in [UPPER,LOWER] {
+        let still=shape(id,0.0,0.0,0.0)
+        for v in [0.32f32,0.75f32,1.0f32] {
+            let smiling=shape(id,v,1.0-v,0.0)
+            assert still.tris.len()>0 && still.tris.len()==smiling.tris.len()
+            assert still.pos.len()==smiling.pos.len()
+            for i in 0..still.tris.len() {
+                let a=still.tris[i]
+                let b=smiling.tris[i]
+                assert a.a==b.a && a.b==b.b && a.c==b.c
+                assert b.a.to_u64()<still.pos.len() && b.b.to_u64()<still.pos.len() && b.c.to_u64()<still.pos.len()
+            }
+        }
+    }
+}
+
+test "every synthesized instrument is bounded and PCM decodes both signs" {
+    for id in 0u32..12 {
+        let clip=instrument(id)
+        let peak=0.0f32
+        for x in clip {
+            assert x>= -1.0 && x<=1.0
+            peak=fmax(peak,fabs(x))
+        }
+        assert peak>0.01
+    }
+    let samples=[0u8,224,0,32]
+    assert signed16(samples,0)== -8192.0 && signed16(samples,2)==8192.0
+}
+
+test "the Blood water shader moves and the same sample turns from blue to deep red" {
+    let m=Maps { noise:water_noise(),photo:image.Image { w:0,h:0,pixels:[] } }
+    let sea=Sea { time:1.4,pan:0.0,red:0.0,w:1280,h:720 }
+    let banks=g3(0.0)
+    let blue=ocean(m,sea,0.11,0.19,banks)
+    assert vz(blue)>vx(blue) && vy(blue)>vx(blue)
+    sea.time+=0.7
+    assert rgb8(ocean(m,sea,0.11,0.19,banks))!=rgb8(blue)
+    sea.red=1.0
+    let dark=ocean(m,sea,0.11,0.19,banks)
+    assert vx(dark)>vy(dark) && vx(dark)>vz(dark) && vy(dark)<vy(blue)
+    assert rgb8(v3(1.1,0.0,-1.0))==0xffff0000
+}
+
+test "web audio starts the chase once and selects the three voice clips" {
+    let water=1u32<<WATER_AUDIO
+    let chase=1u32<<CHASE_AUDIO
+    assert begin_sounds(INTRO)==(water|(1u32<<7))
+    assert begin_sounds(RUN)==(water|chase)
+    let s=floats(128)
+    s[MODE]=RUN
+    assert frame_sounds(INTRO,s)==chase
+    assert frame_sounds(RUN,s)==0
+    assert audio_cues(1024)==(1u32<<12)
+    assert audio_cues(2048)==(1u32<<13)
+    assert audio_cues(4096)==(1u32<<VOICE_AUDIO)
+}
