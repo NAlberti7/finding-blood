@@ -1,0 +1,14 @@
+.blood/
+.work/
+.DS_Store
+.env*
+node_modules/
+dist/
+test-results/
+playwright-report/
+
+# Keep local gameplay recordings out of releases.
+*.mp4
+*.mov
+*.webm
+*.m4v

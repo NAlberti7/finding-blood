@@ -1,0 +1,181 @@
+namespace finding_dax
+
+@inline(always)
+pub fn vw(p: simd<f32,4>) -> f32 { std.simd.f32x4.lane(p,3) }
+
+@inline(always)
+pub fn rgba(col: simd<f32,4>, a: f32) -> simd<f32,4> { v4(vx(col),vy(col),vz(col),a) }
+
+@inline(always)
+pub fn rgb8(c: simd<f32,4>) -> u32 {
+    let r=(sat(vx(c))*255.0+0.5).to_u32()
+    let g=(sat(vy(c))*255.0+0.5).to_u32()
+    let b=(sat(vz(c))*255.0+0.5).to_u32()
+    0xff000000|(r<<16)|(g<<8)|b
+}
+
+priv fn texel(m: Maps, i: u64) -> simd<f32,4> {
+    v3(m.photo.pixels[i].to_f32(),m.photo.pixels[i+1].to_f32(),m.photo.pixels[i+2].to_f32())
+}
+priv fn print_at(m: Maps, uv: simd<f32,4>) -> simd<f32,4> {
+    let x=sat(vx(uv))*(m.photo.w-1).to_f32()
+    let y=sat(vy(uv))*(m.photo.h-1).to_f32()
+    let stride=m.photo.w.to_u64()*4
+    let k=umin(y.to_u64(),m.photo.h.to_u64()-2)*stride+umin(x.to_u64(),m.photo.w.to_u64()-2)*4
+    let a=mix3(texel(m,k),texel(m,k+4),fract(x))
+    let b=mix3(texel(m,k+stride),texel(m,k+stride+4),fract(x))
+    mix3(a,b,fract(y))*sp(1.0/255.0)
+}
+
+pub fn mist(y: f32, red: f32) -> simd<f32,4> {
+    mix3(mix3(v3(0.018,0.15,0.346),v3(0.049,0.63,0.857),smooth(-0.04,1.0,y)),v3(0.137+0.2*y,0.018,0.068),red)
+}
+
+/// Vertex deformation runs before projection. Bend both position and
+/// surface normal along the same spine, leaving the mask rigid.
+pub fn displace(kind: u32, p: simd<f32,4>, n: simd<f32,4>, t: f32, cue: simd<f32,4>) -> (simd<f32,4>,simd<f32,4>) {
+    let x=vx(p)
+    let y=vy(p)
+    let z=vz(p)
+    let a=vx(cue)
+    if (kind==BACK || kind==SHARK_FIN) && z< -0.65 {
+        let d=-z-0.65
+        let angle=sat(d/1.95)*a
+        let turn=rot_y(angle)
+        let radius=1.95/(if fabs(a)<0.0001 { 0.0001 } else { a })
+        let dx=(angle.cos()-1.0)*radius
+        let dz=if fabs(a)<0.0001 { -fmin(d,1.95) } else { -angle.sin()*radius }
+        let swim=0.038*d*d*(t*5.2+z*1.45).sin()
+        let pos=v3(dx,0.0,dz-0.65)+xf_dir(turn,v3(x+swim,y,-fmax(0.0,d-1.95)))
+        return (pos,xf_dir(turn,n))
+    }
+    if kind==SHOAL { return (p+v3(0.0,0.0,fmax(0.0,0.2-x)*0.16*(a*12.0+x).sin()),n) }
+    if kind==JELLY {
+        let s=1.0+0.077*(a*5.0).sin()
+        return (v3((x+0.142*(y*5.0-a*4.0).sin()*fmax(-y,0.0))*s,y+0.092*(a*5.0).cos(),z*s),n)
+    }
+    if kind==SKIN {
+        let v=y-vy(cue)*0.036*smooth(0.11,0.0,fabs(y+0.205))*sat(1.0-fabs(x)*7.0)
+        return (v3(x*1.054,v,z),n)
+    }
+    (p,n)
+}
+
+@derive(Copy)
+pub struct Lighting {
+    key: simd<f32,4>
+    fill: simd<f32,4>
+    rim: simd<f32,4>
+    power: f32
+}
+
+pub fn lighting(actor: bool, red: f32) -> Lighting {
+    let fill=mix3(v3(0.39,0.61,0.84),v3(0.701,0.31,0.42),red)
+    let key=mix3(v3(1.0,0.996,0.83),v3(1.0,0.629,0.487),red)
+    if actor {
+        fill=mix3(fill,v3(0.943,0.89,0.88),0.47)
+        key=mix3(key,v3(1.0,1.0,0.91),0.716)
+    }
+    Lighting { key,fill,rim:mix3(v3(0.19,0.82,1.0),v3(1.0,0.33,0.14),red), power:if actor {0.77} else {0.57} }
+}
+
+/// Evaluate the skin, scales, tooth enamel and paper at a visible fragment.
+pub fn shade(m: Maps, sea: Sea, light: Lighting, kind: u32, p: simd<f32,4>, normal: simd<f32,4>,
+             ink: simd<f32,4>, cue: simd<f32,4>, at: simd<f32,4>) -> simd<f32,4> {
+    if kind==THROAT { return rgba(ink,1.0) }
+    let n=norm(normal)
+    if vz(n)<0.0 { n=n*sp(-1.0) }
+    let l=dot(n,v3(-0.3674,0.7960,0.4811))
+    let rim=std.f32.pow(sat(1.0-vz(n)),2.6)
+    let spec=sat(2.0*vz(n)*l-0.4811)
+    let gloss=0.14f32
+    let col=ink
+    let opacity=1.0f32
+    let flat=0.0f32
+    let x=vx(p)
+    let y=vy(p)
+    let z=vz(p)
+    if kind==SKIN {
+        let eye=sq(fabs(x)-0.134)+sq((y-0.098)*2.42)
+        if z>0.18 && eye<0.004225 { col=mix3(col,v3(0.74,0.397,0.23),vx(cue)) }
+        if z>0.21 && fabs(x)<0.174 && fabs(y+0.19)<0.11 {
+            let d=(x*x+sq((y+0.19-1.27*x*x)*2.44)).sqrt()
+            col=mix3(col,v3(0.23,0.037,0.042),vy(cue)*smooth(0.13,0.109,d))
+        }
+        gloss=0.111
+    } else if kind==SCALE {
+        let angle=std.f32.atan2(vy(ink)-0.035,fabs(vx(ink))*1.45)
+        let row=6.7*angle
+        let u=fract(-14.0*vz(ink)-0.5*std.f32.floor(row)+0.65*sq(fract(row)-0.5))
+        let pearl=gauss(u-0.71,0.149)*gauss(fract(row)-0.5,0.363)
+        let scales=smooth(0.045,0.467,-vz(ink))
+        col=mix3(v3(0.993,0.548,0.296),v3(1.0,0.338,0.069),scales)
+        col=mix3(col,v3(1.0,0.915,0.75),smooth(0.07,1.16,-angle))
+        col+=(v3(0.31,0.49,0.39)*sp(pearl)-g3(0.186*gauss(u-0.88,0.087)))*sp(scales)
+        gloss=0.21+0.29*pearl
+    } else if kind==FIN {
+        let rib=gauss(fract(vx(ink)+0.5)-0.5,0.124)
+        let edge=smooth(0.90,1.0,vy(ink))
+        col=mix3(v3(0.951,0.263,0.058),v3(1.0,0.876,0.46),0.16+0.49*rib+0.224*edge+0.19*sq(vz(ink)))
+        opacity=sat(0.94-0.32*vy(ink)+0.14*rib+0.22*edge)
+        gloss=0.19+rib*0.24
+    } else if kind==PORTRAIT {
+        col=print_at(m,ink)
+        flat=0.76
+        gloss=0.068
+    } else if kind==BACK || kind==SHARK_FIN {
+        col=col*sp(0.94+0.09*sample_noise(m,x*72.0+z*19.0,y*72.0+z*19.0)+0.065*sample_noise(m,y*13.0,z*13.0))
+        gloss=0.22
+        if kind==BACK {
+            if z< -0.25 && z> -1.53 && fabs(x)>0.58 {
+                for i in 0u32..5 {
+                    let g=i.to_f32()
+                    let d=z+0.479+0.158*g+sq(y-0.045)*0.84
+                    let h=smooth(0.33-0.017*g,0.176,fabs(y-0.057))
+                    col=col*sp(1.0-0.79*h*gauss(d,0.026))+g3(0.087*h*gauss(d-0.047,0.025))
+                }
+            }
+            let card=(sq(x/(0.34+0.38*fmax(y,0.0)))+sq((y-0.81)/0.90)).sqrt()
+            let shadow=smooth(0.30,1.03,z)*smooth(1.18,0.84,card)
+            let wrap=(sq(fmax(0.0,-z-0.128)*0.93)+sq(fmax(0.0,0.89-y))).sqrt()
+            let cord=gauss(wrap-(0.58-0.104*sq(fmax(z,0.0))),0.049+0.011*z)*smooth(-1.1,-0.84,z)*smooth(1.19,0.68,z)
+            col=col*sp(1.0-0.41*shadow-0.29*cord)
+            gloss*=1.0-0.88*shadow-0.31*cord
+        }
+    } else if kind==ENAMEL { gloss=0.23; flat=0.31 }
+    else if kind==GUM { gloss=0.12; flat=0.72 }
+    else if kind==CORD { gloss=0.044; flat=0.42 }
+    else if kind==BRASS { gloss=0.72 }
+    else if kind==NARES { flat=0.91 }
+    else if kind==STONE || kind==SPONGE {
+        let rx=vx(at)*0.122+vz(at)*0.043
+        let ry=vy(at)*0.122+vz(at)*0.043
+        col=col*sp(0.76+0.41*sample_noise(m,rx,ry)+0.31*sample_noise(m,rx*3.8,ry*3.8))
+        gloss=0.09
+    } else if kind==SHOAL && vz(ink)<0.17 && vx(ink)>0.45 {
+        let mark=smooth(0.36,0.395,x)*smooth(0.64,0.548,x)
+        col=if vy(cue).to_u32()%2==1 { mix3(v3(0.063,0.282,0.69),v3(0.063,0.93,1.0),smooth(-0.22,0.5,y)) }
+            else { mix3(ink,v3(0.985,0.979,0.956),smooth(0.0,0.42,-y)) }
+        col=col*sp(1.0-0.92*mark)
+    } else if kind==LAMP || kind==JELLY {
+        col+=if kind==LAMP { v3(0.51,0.22,0.043) } else { v3(0.121,0.11,0.104) }
+        gloss=0.69
+    } else if kind==GOLD {
+        let gold=mix3(v3(0.73,0.46,0.03),v3(1.0,0.978,0.45),0.5+0.5*vy(n))
+        return rgba(gold+g3(0.31*rim+0.41*std.f32.pow(spec,7.0)+0.33*gauss(vy(n)+0.615,0.17)),1.0)
+    }
+    let qx=vx(at)*0.013+vz(at)*0.004
+    let qy=vy(at)*0.013+vz(at)*0.004
+    let offset=sample_noise(m,qx*1.7-0.24*sea.time,qy*1.7-0.24*sea.time)*1.87
+    let w=sample_noise(m,qx+0.127*sea.time+offset,qy+0.37*sea.time+offset)
+    let rays=gauss(w-0.56,0.062)*(0.16+0.84*fmax(0.0,vy(n)))
+    let base=col*(light.fill*sp(light.power+0.12*vy(n))+light.key*sp(0.65*fmax(0.0,l)+0.066))
+    let flash=sq(sq(sq(sq(spec))))
+    base+=g3(gloss*(flash+0.64*sq(sq(flash))*flash))
+    base+=light.key*sp(rays*0.11)+light.rim*sp(rim*(0.36+0.68*fmax(0.0,vy(n))))
+    if kind==LAMP || kind==JELLY { base+=col*sp(0.41) }
+    if kind>=SKIN { base+=v3(0.5,1.0,0.92)*sp(vw(cue)) }
+    base=mix3(base,col,flat)
+    if vz(cue)>0.0 { base=mix3(base,mist(vy(at)*0.001,sea.red),vz(cue)) }
+    rgba(base,opacity)
+}

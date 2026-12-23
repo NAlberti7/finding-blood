@@ -1,0 +1,138 @@
+namespace finding_dax
+
+/// All nonverbal sound is rendered in Blood. These short buffers get
+/// cached at startup and triggered on the animation clock.
+priv fn wave(x: f32) -> f32 { (x*TAU).sin() }
+priv fn pitch(note: f32) -> f32 { 440.0*std.f32.pow(2.0,(note-69.0)/12.0) }
+priv fn fall(rate: f32, t: f32) -> f32 { (-rate*t).exp() }
+
+/// FM mallet and the first inharmonic partials of glass, with a delayed
+/// reflection. Inspired by the desk and synth in The Last Elevator.
+priv fn chime(hz: f32, t: f32) -> f32 {
+    if t<0.0 || t>2.7 { return 0.0 }
+    let ring = wave(hz*t+0.126*fall(14.0,t)*wave(3.001*hz*t))
+    let over = wave(hz*2.003*t)+0.54*wave(hz*2.76*t)+0.29*wave(hz*4.07*t)
+    (ring+0.26*fall(4.1,t)*over)*smooth(0.0,0.005,t)*fall(3.52,t)
+}
+
+priv fn hello(t: f32) -> f32 {
+    let s = 0.0f32
+    for (at,note) in [(0.0f32,67.0f32),(0.168,74.0),(0.338,79.0),(0.59,83.0),(0.88,81.0),(1.13,79.0),(1.42,86.0),(1.98,78.0),(2.25,74.0)] {
+        let u = t-at
+        let h = pitch(note)
+        s+=0.15*chime(h,u)+0.053*chime(h*0.502,u-0.252)
+    }
+    let bed = wave(98.0*t)+wave(147.0*t)+wave(196.2*t)+wave(248.0*t)+wave(294.2*t)
+    s+bed*0.032*pulse(0.0,0.56,2.05,3.06,t)
+}
+
+/// A looping six-eight ostinato. The double thump, low strings,
+/// celesta and sub pulse share a 12 second bar cycle.
+priv fn hunt(t: f32, hiss: f32) -> f32 {
+    let grid = t*6.0
+    let step = grid.to_u64()
+    let u = fract(grid)/6.0
+    let n = step%6
+    let roots: [f32;12] = [38.0,38.0,39.0,38.0,34.0,34.0,33.0,37.0,38.0,41.0,39.0,37.0]
+    let root = roots[(step/6)%12]
+    let scale: [f32;6] = [0.0,12.0,7.0,15.0,7.0,12.0]
+    let low = pitch(root)
+    let hz = pitch(root+scale[n])
+    let bow = wave(hz*u+0.31*wave(hz*u))+0.49*wave(2.006*hz*u)+0.205*wave(3.003*hz*u)
+    let level = if n==0 || n==3 { 0.182f32 } else { 0.093f32 }
+    let s = level*bow*pulse(0.0,0.013,0.067,0.16,u)
+    let v = fract(t)
+    s+=0.164*wave(low*v)*pulse(0.0,0.036,0.53,0.99,v)
+    if n==0 || n==2 || n==5 {
+        let vol = if n==0 { 0.41f32 } else { 0.21f32 }
+        s+=vol*wave(46.0*u+1.31*(1.0-fall(33.0,u)))*fall(24.0,u)*sat(u*421.0)
+    }
+    if n==3 || n==5 { s+=0.13*hiss*fall(28.0,u) }
+    if step/6%2==1 { s+=0.117*chime(pitch(root+31.0),v)*smooth(0.993,0.81,v) }
+    // Slow bass swell and a high, bowed answer in the last phrase.
+    let bass=low*v+0.086*wave(4.93*t)
+    let chord=wave(bass*2.0)+0.68*wave(bass*3.006)+0.26*wave(bass*4.004)+0.17*wave(bass*5.01)
+    s+=0.073*chord*pulse(0.0,0.45,0.67,1.0,v)
+    let answer=wave(4.0*bass+0.214*wave(5.0*v))+0.38*wave(6.0*bass+0.072)
+    s+=0.061*answer*pulse(0.22,0.66,0.87,1.0,v)*smooth(3.0,10.0,t)
+    s
+}
+
+/// A chesty, wet belch. A jittering glottal pulse sweeps down through
+/// two mouth resonances. The short second release is deliberately late.
+priv fn belch(t: f32, phase: f32, air: f32, grit: f32) -> f32 {
+    let e = pulse(0.0,0.064,0.55,0.824,t)+0.34*pulse(0.765,0.83,0.913,1.02,t)
+    let grain = 0.83+0.126*wave(t*17.55)+0.25*air
+    let buzz = wave(phase)+0.6*wave(phase*2.0)+0.17*wave(phase*3.0)
+    let ph = fract(phase)
+    let throat = (wave(ph*(6.43+1.52*wave(1.22*t)))+0.61*wave(13.94*ph))*fall(3.34,ph)
+    e*(0.29*grain*buzz+1.12*throat+0.095*grit+0.22*air)
+}
+
+pub fn synth(mut out: [f32], id: u32, rate: f32) {
+    let low = 0.0f32
+    let body = 0.0f32
+    let top = 0.0f32
+    let ph = 0.0f32
+    let next = 0.032f32
+    let when = -1.0f32
+    let freq = 0.0f32
+    let length = out.len().to_f32()/rate
+    for i in 0..out.len() {
+        let t = i.to_f32()/rate
+        let x = dice(i.to_u32()+id*11003)*2.0-1.0
+        top+=0.32*(x-top)
+        body+=0.117*(top-body)
+        low+=0.024*(body-low)
+        let a = 0.0f32
+        if id==0 {
+            a=(0.76*body+1.68*low)*pulse(0.0,0.086,0.17,0.47,t)+0.224*wave(236.0*t+317.0*t*t)*fall(8.0,t)
+        } else if id==1 {
+            a=0.243*chime(987.77,t)+0.149*chime(1479.98,t-0.054)
+        } else if id==2 || id==7 {
+            a=hello(t)
+        } else if id==3 {
+            a=0.52*wave(185.0*t-162.0*t*t)*fall(6.5,t)+0.85*top*fall(11.0,t)
+        } else if id==4 {
+            let k = fract(t*3.0)/3.0
+            a=0.226*chime(440.0,k)*smooth(0.33,0.21,k)+0.14*wave(220.0*t)*pulse(0.0,0.026,0.129,0.24,k)
+        } else if id==5 {
+            a=0.62*wave(48.0*t+1.52*(1.0-fall(50.0,t)))*fall(11.0,t)
+            a+=0.84*top*(fall(31.0,t)+0.60*gauss(t-0.081,0.013))+1.64*body*fall(5.1,t)
+            a+=0.20*wave(495.0*t-509.0*t*t)*pulse(0.022,0.039,0.057,0.132,t)
+        } else if id==6 {
+            let bass = wave(36.0*t+1.87*(1.0-fall(11.0,t)))+0.67*wave(73.0*t)
+            a=(bass*0.381+1.87*low+body*0.31)*fall(1.81,t)
+            a+=(wave(146.83*t)+wave(155.56*t))*0.113*pulse(0.0,0.29,0.86,2.33,t)
+        } else if id==8 {
+            ph+=(78.0-27.0*t+37.0*gauss(t-0.155,0.086)+7.0*wave(4.32*t)+7.0*wave(13.0*t)+86.0*low+21.0*body)/rate
+            a=belch(t,ph,3.0*body,top)
+        } else if id==9 {
+            if t>next {
+                when=t
+                freq=291.0+813.0*dice(i.to_u32())
+                next=t+0.06+0.912*sq(dice(i.to_u32()+55))
+            }
+            let u=t-when
+            let bubble=wave(freq*u*(1.0+1.64*u))*0.134*fall(35.0,u)*sat(u*225.0)
+            a=(low*0.62+(body-low)*0.14)*(0.72+0.28*wave(t*0.25))+bubble
+        } else if id==10 {
+            a=hunt(t,top)
+        } else if id==11 {
+            // Lip pop, pressurized rush, then separate little plops.
+            let jet = pulse(0.0,0.016,0.124,0.304,t)
+            let sputter = 0.85+0.24*wave(26.0*t)+0.19*wave(44.1*t)
+            a=(1.92*body+0.247*top+0.81*low)*sputter*jet
+            a+=0.55*wave(64.0*t+3.04*(1.0-fall(63.0,t)))*fall(20.3,t)
+            for j in 0u32..12 {
+                let u = t-0.035*j.to_f32()-0.022*dice(j)
+                if u>=0.0 {
+                    let hz = 167.0+358.0*dice(j+18)
+                    a+=0.32*wave(hz*u*(1.0+2.73*u))*fall(44.0,u)*sat(u*418.0)*fall(4.3,t)
+                }
+            }
+        }
+        let fade = if id==9 { 0.142f32 } else { 0.005f32 }
+        out[i]=a/(1.0+0.48*fabs(a))*pulse(0.0,fade,length-fade,length,t)
+    }
+}

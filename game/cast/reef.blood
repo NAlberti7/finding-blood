@@ -1,0 +1,186 @@
+namespace finding_dax
+
+pub const STONE: u32 = 20
+pub const FAN: u32 = 21
+pub const WEED: u32 = 22
+pub const SPONGE: u32 = 23
+pub const SHOAL: u32 = 24
+pub const MINE: u32 = 30
+pub const LAMP: u32 = 31
+pub const JELLY: u32 = 32
+pub const GOLD: u32 = 33
+pub const BUBBLE: u32 = 40
+pub const DUST: u32 = 41
+
+priv fn rock(mut m: Mesh, loc: simd<f32,4>, dims: simd<f32,4>, seed: u32) {
+    for i in 0u32..14 {
+        let a = PI*(i.to_f32()/13.0-0.5)
+        for j in 0u32..23 {
+            let b = TAU*j.to_f32()/23.0
+            let normal = v3(a.cos()*b.sin(),a.sin(),a.cos()*b.cos())
+            let crag = noise(normal*sp(2.8)+sp(seed.to_f32()))*0.209+0.111*dice(i*808+j+seed)
+            let p = loc+normal*dims*sp(1.0+crag)
+            let col = mix3(tint(0x141238),tint(0x237991),smooth(-0.94,0.46,a+crag))
+            col = mix3(col,tint(0x54c59e),smooth(0.57,1.21,a+crag))
+            let _ = m.point(p,col*sp(0.68+crag*1.15))
+            m.stitch(i,j,23,STONE)
+        }
+    }
+}
+
+/// A stag horn grows two smaller branches with each generation.
+priv fn coral(mut m: Mesh, p: simd<f32,4>, a: f32, size: f32, id: u32, depth: u32, pigment: simd<f32,4>) {
+    let q = p+v3(a.sin(),a.cos(),0.49*dice(id)-0.23)*sp(size)
+    let tip = depth==0
+    let ink = pigment*sp(1.0-0.13*depth.to_f32())
+    let bright = mix3(pigment,tint(0xffedac),if tip { 0.62 } else { 0.07 })
+    m.tube(p,q,0.213*size,0.154*size,ink,bright,6,FAN)
+    if tip {
+        m.egg(q,g3(0.174*size),bright,3,FAN)
+    } else {
+        let l = a*0.73
+        coral(mut m,q,l+0.22+dice(id+63)*0.61,size*(0.68+0.17*dice(id+5)),id*2,depth-1,pigment)
+        coral(mut m,q,l-0.21-dice(id+31)*0.66,size*(0.68+0.19*dice(id+7)),id*2+1,depth-1,pigment)
+    }
+}
+
+/// Cup sponges with a flared lip and a dark bore.
+priv fn cup(mut m: Mesh, p: simd<f32,4>, s: f32, tilt: f32, col: simd<f32,4>) {
+    let mid = p+v3(tilt,1.0,0.0)*sp(s)
+    let top = p+v3(tilt,1.0,0.0)*sp(1.09*s)
+    let c = mix3(col,tint(0xffedb6),0.42)
+    m.tube(p,mid,0.18*s,0.25*s,col*sp(0.33),col,13,SPONGE)
+    m.tube(mid,top,0.25*s,0.29*s,col,c,13,SPONGE)
+    m.tube(top,top+v3(0.0,0.02*s,0.0),0.29*s,0.21*s,c,c,13,SPONGE)
+    m.tube(top+v3(0.0,0.02*s,0.0),p,0.21*s,0.0,col*sp(0.4),sp(0.0),13,SPONGE)
+}
+
+priv fn anemone(mut m: Mesh, pos: simd<f32,4>, s: f32, id: u32, tall: bool) {
+    for i in 0u32..19 {
+        let n = i*793+id
+        let a = (dice(n)-0.5)*2.6
+        let h = (0.32+dice(n+2)*0.68)*s
+        let col = if tall { mix3(tint(0x0c8391),tint(0x92ed78),dice(n+6)) }
+                  else { mix3(tint(0xe854cf),tint(0xff9755),dice(n+6)) }
+        let tip = pos
+        for k in 0u32..9 {
+            let v = k.to_f32()/8.0
+            let d = h*v
+            let t = a*0.5*(1.82-v)
+            let w = s*(if tall { 0.046 } else { 0.041 })*(1.1-v*v)
+            let wave = 0.07*d*(v*7.0+a*9.0).sin()
+            let p = pos+v3(t.sin()*d+wave,t.cos()*d,d*(dice(n+1)-0.50))
+            let c = col*sp(0.24+0.82*v)
+            let _ = m.point(p-v3(w,0.0,0.0),c)
+            let _ = m.point(p+v3(0.0,0.0,w),c*sp(1.18))
+            let j = m.point(p+v3(w,0.0,0.0),c)
+            if k>0 {
+                m.quad(j-5,j-4,j-1,j-2,WEED)
+                m.quad(j-4,j-3,j,j-1,WEED)
+            }
+            tip = p
+        }
+        if !tall { m.egg(tip,g3(0.048*s),tint(0xffcea7),3,FAN) }
+    }
+}
+
+pub fn reef(id: u32) -> Mesh {
+    let m = Mesh.new()
+    let seed = id*221
+    for i in 0u32..19 {
+        let j = seed+72*i
+        let a = TAU*dice(j)
+        let r = i.to_f32()/19.0
+        let centre = v3(224.0*r*a.cos(),-57.0-91.0*r,123.0*r*a.sin())
+        let sz = 121.0-61.0*r
+        rock(mut m,centre,v3(1.22,1.0,0.93)*sp(sz),j)
+        let p = centre+v3(0.0,sz*0.79,sz*0.40)
+        let t = (i+id)%5
+        if t==0 || t==2 {
+            let pigment = if t==2 { tint(0xff534a) } else { tint(0xffac18) }
+            coral(mut m,p,0.79*(dice(j+77)-0.5),0.44*sz,i+id+1,4,pigment)
+        } else if t==1 || t==3 {
+            anemone(mut m,p,sz*(if t==3 { 1.88 } else { 0.726 }),j,t==3)
+        } else {
+            for l in 0u32..6 {
+                let a2 = l.to_f32()*1.047
+                let start = p+v3(0.42*a2.sin(),-0.16,0.35*a2.cos())*sp(sz)
+                cup(mut m,start,(0.57+0.63*dice(j+l))*sz,a2.sin()*0.317,mix3(tint(0x8a48ee),tint(0xf195ff),dice(j+l+8)))
+            }
+        }
+    }
+    m
+}
+
+/// Compressed butterflyfish that bank as a school.
+pub fn dart() -> Mesh {
+    let m = Mesh.new()
+    m.egg(sp(0.0),v3(0.98,0.69,0.31),tint(0xffc31b),9,SHOAL)
+    for sign in [-1.0f32,1.0f32] {
+        m.egg(v3(0.51,0.117,0.24*sign),g3(0.11),tint(0x10213a),4,SHOAL)
+        m.egg(v3(0.55,0.15,0.32*sign),g3(0.043),g3(1.0),3,SHOAL)
+        m.spike(v3(-1.31,0.286*sign,0.0),v3(-0.63,0.0,0.0),0.238,tint(0xffce1a),tint(0xff7700),SHOAL)
+        m.spike(v3(-0.12,0.46*sign,0.0),v3(-0.72,0.85*sign,0.0),0.237,tint(0xffac13),tint(0xffe987),SHOAL)
+    }
+    m
+}
+
+pub fn urchin() -> Mesh {
+    let m = Mesh.new()
+    m.egg(sp(0.0),g3(0.58),tint(0x342047),12,MINE)
+    for i in 0u32..83 {
+        let f = i.to_f32()
+        let a = f*2.39996
+        let t = 2.0*f/82.0-1.0
+        let u = sat(1.0-t*t).sqrt()
+        let d = v3(a.cos()*u,a.sin()*u,t)
+        if vz(d)>0.78 { continue }
+        m.spike(d*sp(0.49),d*sp(0.83+0.34*dice(i)),0.106,tint(0x892661),tint(0xffcab4),MINE)
+    }
+    for side in [-1.0f32,1.0f32] {
+        m.egg(v3(0.205*side,0.014,0.532),v3(0.106,0.158,0.058),tint(0xff380c),7,LAMP)
+        m.egg(v3(0.18*side,0.033,0.582),g3(0.045),tint(0xfff99c),4,LAMP)
+    }
+    m
+}
+
+pub fn nettle() -> Mesh {
+    let m = Mesh.new()
+    let pink = tint(0xff37aa)
+    let tip = tint(0xffb0eb)
+    for i in 0u32..11 {
+        let a = i.to_f32()*PI*0.05
+        for j in 0u32..54 {
+            let b = TAU*j.to_f32()/54.0
+            let r = a.cos()*0.858
+            let p = v3(b.sin()*r,0.07+0.83*a.sin()+0.085*(9.0*b).cos(),b.cos()*r)
+            let _ = m.point(p,mix3(pink,tip,0.44+0.38*(9.0*b).cos()))
+            m.stitch(i,j,54,JELLY)
+        }
+    }
+    for j in 0u32..15 {
+        let a = TAU*j.to_f32()/15.0
+        let root = v3(a.sin()*0.68,0.18,a.cos()*0.68)
+        let prev = root
+        for i in 1u32..12 {
+            let d = i.to_f32()/11.0
+            let p = root+v3(0.16*(d*8.0+a).sin(),-d*(1.0+dice(j)*0.67),0.139*(d*8.0+a).cos())
+            m.tube(prev,p,0.044-0.025*d,0.041-0.025*d,pink,tip,5,JELLY)
+            prev = p
+        }
+    }
+    m
+}
+
+pub fn bead(id: u32) -> Mesh {
+    let m = Mesh.new()
+    if id==GOLD {
+        m.egg(sp(0.0),g3(1.0),tint(0xffc319),10,GOLD)
+    } else {
+        for i in 0u32..4 {
+            let _ = m.point(v3(if i==0 || i==3 { -1.0 } else { 1.0 },if i<2 { -1.0 } else { 1.0 },0.0),sp(0.0))
+        }
+        m.quad(0,1,2,3,id)
+    }
+    m
+}

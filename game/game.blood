@@ -1,0 +1,36 @@
+namespace finding_dax
+
+pub struct Game {
+    state: Vec<f32>
+    paused: bool
+    muted: bool
+}
+pub fn Game.new() -> Game {
+    let state=floats(128)
+    start(mut state.items.view_of_mut(),2)
+    Game {state:move state,paused:false,muted:false}
+}
+/// Returns true if a fresh soundtrack should replace the current one.
+pub fn Game.input(mut game: Game, c: Controls, dt: f32) -> bool {
+    let mode=game.state[MODE]
+    let age=game.state[AGE]
+    game.state[FX]=0.0
+    if c.mute { game.muted= !game.muted }
+    if c.restart || (c.press && mode==HOME) {
+        game.paused=false
+        start(mut game.state.items.view_of_mut(),0)
+        return true
+    }
+    if (c.pause && playable(mode)) || (game.paused && c.press) {
+        game.paused= !game.paused
+        return false
+    }
+    if game.paused { return false }
+    if c.press && ((mode==INTRO && age>0.6) || (mode==CAUGHT && age>0.84) || mode==END) {
+        start(mut game.state.items.view_of_mut(),1)
+        return true
+    }
+    let dash=if (c.press || c.dash) && mode==RUN { 1u32 } else { 0u32 }
+    tick(mut game.state.items.view_of_mut(),dt,WORLD,c.axis,c.target,dash)
+    false
+}

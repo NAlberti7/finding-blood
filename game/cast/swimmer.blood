@@ -1,0 +1,102 @@
+/// Dax from Bloody Crystal Objects. Local +Z is the nose.
+namespace finding_dax
+
+pub const SKIN: u32 = 60
+pub const SCALE: u32 = 61
+pub const FIN: u32 = 62
+
+@derive(Copy)
+priv enum FinShape { Tail, Median, Pectoral }
+
+/// A sheet of fin rays. The second coordinate runs along the individual
+/// ray. Retain both coordinates for shading the translucent membrane.
+priv fn fin(mut m: Mesh, kind: FinShape, side: f32, beat: f32) {
+    let rays: u32 = if kind is .Tail { 48 } else { 32 }
+    for i in 0..rays+1 {
+        let u = i.to_f32()/rays.to_f32()
+        let a = 2.0*u-1.0
+        let arc = sat(1.0-a*a).sqrt()
+        for j in 0u32..13 {
+            let v = j.to_f32()/12.0
+            let ripple = (a*8.0+3.7*v-beat).sin()*v*v
+            let notch = (0.5-0.5*(PI*i.to_f32()).cos())*sq(sq(v))
+            let p = sp(0.0)
+            if kind is .Tail {
+                // A forked fan with a long, flexible upper lobe.
+                let reach = 0.40+0.51*a*a+0.24*arc+0.046*a-0.022*notch
+                let fan = a*(0.062+v*(0.438+0.141*arc))+0.042*ripple
+                p = v3(0.059*ripple,0.038+fan,-1.47-v*reach)
+            } else if kind is .Median {
+                // A swept dorsal sail and a shorter anal fin.
+                let top = side>0.0
+                let start: f32 = if top { 0.162 } else { 0.74 }
+                let span: f32 = if top { 1.06 } else { 0.61 }
+                let z = start+span*u
+                let h = (if top { 0.382 } else { 0.269 })*arc*(1.47-1.13*u)
+                let y = side*(flank(z)*0.83+v*(h+0.029)+0.028*ripple-0.017*notch)
+                p = v3(0.049*ripple,y+0.034,-z-v*(0.164+0.31*arc+0.06*v))
+            } else {
+                // The paired fins open on the power stroke, then fold back.
+                let fan = 0.7+0.32*(beat-1.2*v+0.7*a).sin()
+                let reach = (0.235+0.40*arc+0.072*a-0.018*notch)*v
+                let x = 0.255+fan*reach*0.497
+                let y = -0.033-reach*(0.51-0.19*(beat-1.3*v).cos())+a*(0.061+0.27*reach)
+                p = v3(side*x,y,-0.265-reach*(1.12-0.36*fan)+0.022*ripple)
+            }
+            let k = m.vert(p,sp(0.0))
+            m.rest[k.to_u64()] = v3(u*rays.to_f32()*0.5,v,a)
+            if i>0 && j>0 { m.quad(k-14,k-13,k,k-1,FIN) }
+        }
+    }
+}
+
+priv fn flank(z: f32) -> f32 {
+    0.094+0.367*smooth(1.52,0.31,z)-0.077*gauss(z,0.196)
+}
+
+/// A travelling wave with a stationary root at the gills. Bend the spine
+/// around the turn as well, so the tail follows instead of swinging wide.
+pub fn fish_body(t: f32) -> Mesh {
+    let m = Mesh.new()
+    let beat = 3.37+8.0*t+0.38*(2.0*t).sin()
+    for i in 0u32..49 {
+        let z = 1.554*i.to_f32()/48.0
+        let h = flank(z)
+        let w = h*(0.71-0.23*smooth(0.4,1.56,z))
+        for j in 0u32..48 {
+            let a = TAU*j.to_f32()/48.0
+            let p = v3(w*a.cos(),0.035+h*a.sin(),-z)
+            let k = m.vert(p,sp(0.0))
+            if i>0 {
+                let n = if j==0 { k+47 } else { k-1 }
+                m.quad(n-48,n,k,k-48,SCALE)
+            }
+        }
+    }
+    fin(mut m,.Tail,1.0,beat)
+    for side in [-1.0f32,1.0f32] {
+        fin(mut m,.Median,side,beat)
+        fin(mut m,.Pectoral,side,beat)
+    }
+    // Integrate the tangent at equal arc lengths. Each cross-section rides
+    // the resulting spine with its width perpendicular to the tangent.
+    let spine: [simd<f32,4>; 65] = [sp(0.0); 65]
+    for i in 1u64..65 {
+        let z = (i.to_f32()-0.5)*0.04
+        let a = bend(z,beat)
+        spine[i] = spine[i-1]+v3(a.sin(),0.048*z*(beat-z).cos(),-a.cos())*sp(0.04)
+    }
+    for p in mut m.pos {
+        let z = -vz(p)
+        let a = bend(z,beat)
+        let k = umin((25.0*z).to_u64(),63)
+        let centre = mix3(spine[k],spine[k+1],fract(25.0*z))
+        p = centre+v3(vx(p)*a.cos(),vy(p),vx(p)*a.sin())
+    }
+    m.renormal()
+    m
+}
+
+priv fn bend(z: f32, beat: f32) -> f32 {
+    0.174*z+0.688*smooth(0.0,2.21,z)*(beat-2.65*z).sin()
+}

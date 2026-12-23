@@ -1,0 +1,58 @@
+namespace dax_web
+
+/// JavaScript supplies device events, a canvas and audio channels. All
+/// rendering and game state live in this suspended WebAssembly call.
+pub extern service Browser {
+    fn next(mut input: [f32]) -> u32 = "next_frame";
+    fn clip(id: u32, data: [f32], rate: u32, repeat: u32) = "clip";
+    fn present(pixels: [u32], mode: u32, age: f32, pearls: u32, health: u32, actions: u32, sounds: u32) = "present";
+}
+
+@export("dive")
+pub fn dive(width: u32, height: u32, index: u32, count: u32, picture: [u8], font: [u8], dax: [u8], blood: [u8], friends: [u8]) -> u32 needs { Browser } {
+    let maps=finding_dax.Maps.decode(picture) catch { _ => return 2 }
+    let engine=finding_dax.Engine.from_maps(move maps,width.to_u64(),height.to_u64())
+    let strip=engine.queue.sea
+    strip.h=finding_dax.ROWS
+    let water=finding_dax.Water.new(strip)
+    let lane=index.to_u64()
+    let workers=count.to_u64()
+    let letters=finding_dax.Font.decode(font)
+    let bank=if index==0 {finding_dax.Bank.decode(dax,blood,friends)} else {finding_dax.Bank.silent(friends)}
+    for i in 0u32..bank.clips.len().to_u32() {
+        let looping=i==finding_dax.WATER_AUDIO || i==finding_dax.CHASE_AUDIO
+        Browser.clip(i,bank.clips[i.to_u64()],finding_dax.RATE,if looping {1} else {0})
+    }
+    let g=finding_dax.Game.new()
+    let c=finding_dax.Controls.new()
+    let input=[0.0f32;16]
+    while Browser.next(mut input)>0 {
+        c.reset()
+        c.axis=input[1]
+        c.press=input[2]>0.0
+        c.dash=input[3]>0.0
+        c.pause=input[4]>0.0
+        c.mute=input[5]>0.0
+        c.restart=input[6]>0.0
+        let old=g.state[finding_dax.MODE]
+        if input[7]>0.0 { c.click(old,g.paused,input[8],input[9]) }
+        if input[10]==0.0 { c.target= -1.0 }
+        else if c.target>=0.0 { c.target=finding_dax.clamp(1000.0-input[11],0.0,1000.0) }
+        if input[12]>0.0 && !g.paused && finding_dax.playable(old) { c.pause=true }
+        let reset=g.input(c,finding_dax.clamp(input[0],0.0,0.15))
+        let mode=g.state[finding_dax.MODE]
+        let cues=if reset { finding_dax.begin_sounds(mode) } else { finding_dax.frame_sounds(old,g.state) }
+        let flags=0u32
+        if g.paused { flags|=1 }
+        if g.muted { flags|=2 }
+        if reset { flags|=4 }
+        if old==finding_dax.RUN && mode!=old { flags|=8 }
+        if c.full { flags|=16 }
+        engine.paint(mut water,g.state,bank.lip(g.state),lane,workers)
+        engine.page.hud(letters,g.state,g.paused,g.muted)
+        let length=engine.page.pack(lane,workers)
+        Browser.present(engine.page.buf[0..length],mode.to_u32(),g.state[finding_dax.AGE],g.state[finding_dax.SCORE].to_u32(),
+            g.state[finding_dax.LIVES].to_u32(),flags,cues)
+    }
+    0
+}

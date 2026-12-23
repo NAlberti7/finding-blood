@@ -1,0 +1,49 @@
+namespace finding_dax
+
+pub const CRIMSON: u32 = 42
+
+pub fn exhale(age: f32) -> f32 { pulse(-0.043,0.024,0.221,0.344,age) }
+
+/// A short jet breaks into a suspended plume and a spray of heavier drops.
+/// Each parcel has a fixed birth time, projected outlet and drag curve.
+pub fn blood_spit(mut stream: [f32], s: [f32], w: f32, t: f32, start: f32) {
+    let elapsed = t-start
+    if elapsed<0.0 || elapsed>1.16 { return }
+    for i in 0u32..98 {
+        let seed = dice(i+521)
+        let cloud = i<19
+        let jet = i>=19 && i<45
+        let delay = if cloud { 0.224*i.to_f32()/18.0 } else if jet {
+            0.246*(i-19).to_f32()/25.0
+        } else { 0.216*dice(i+753) }
+        let u = elapsed-delay
+        if u<0.0 { continue }
+        let fade = if cloud { smooth(0.795,0.208,u) } else if jet { smooth(0.338,0.075,u) } else {
+            smooth(0.49+0.32*seed,0.16,u)
+        }
+        if fade<=0.0 { continue }
+        let (x,y,k,look,roll) = head_pose(s,w,start+delay,s[CLOCK]-u)
+        let pressure = exhale(delay)
+        let mouth = mouth_outlet(Mouth { gape: 0.42*pressure, spread: -0.89*pressure, sneer: 0.0 })
+        let skull = mul(rot_z(roll),rot_y(look))
+        let origin = v3(x,y,21.0)+xf_dir(skull,mouth)*sp(k)
+        let range = fmin(k*1.51,w*0.208)
+        let spread = if cloud { 0.36f32 } else if jet { 0.103f32 } else { 0.79f32 }
+        let angle = roll-0.16+spread*(2.0*dice(i+174)-1.0)+0.088*(delay*27.0).sin()
+        let speed = if cloud { 0.38+0.62*seed } else if jet { 0.79+0.12*seed } else { 0.63+0.68*seed }
+        let drag = if cloud { 4.65f32 } else { 6.0f32 }
+        let distance = speed*range*(1.0-(-drag*u).exp())
+        let shift = if cloud { 0.51*u*u+0.15*u*(u*7.0+TAU*seed).sin() } else { -0.61*u*u }
+        let px = vx(origin)+distance*angle.cos()
+        let py = vy(origin)+distance*angle.sin()+k*shift
+        let radius = if cloud { k*(0.112+0.386*sat(u*1.8))*(0.63+0.71*dice(i+8)) }
+            else if jet { k*pressure*(0.06+0.043*dice(i+86))*(0.68+0.76*u) }
+            else { k*(0.011+0.036*sq(dice(i+321)))*fade }
+        let length = if cloud { 1.20f32 } else if jet { 2.07f32 } else { 1.0+2.4*(-6.8*u).exp() }
+        let rotation = if cloud { angle+u*(2.0*seed-1.0) } else if jet { angle } else { angle-1.56*u }
+        let z = vz(origin)+k*(0.074+1.16*u)
+        let xf = mul(at(px,py,z,radius),mul(rot_z(rotation),scale3(length,1.0,1.0)))
+        let style = if cloud { 0.0f32 } else if jet { 1.0f32 } else { 2.0f32 }
+        place(mut stream,SPRAY,xf,u,seed,style,fade*smooth(0.0,0.017,u))
+    }
+}

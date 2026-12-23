@@ -1,0 +1,84 @@
+/// Vectors are `simd<f32, 4>` with a zero fourth lane, so `+ - * /` are the hardware's own.
+namespace finding_dax
+
+pub const PI: f32 = 3.14159265
+pub const TAU: f32 = 6.28318531
+
+@inline(always) pub fn v3(x: f32, y: f32, z: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, 0.0]) }
+@inline(always) pub fn v4(x: f32, y: f32, z: f32, w: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, w]) }
+/// All lanes equal; for scaling a vector.
+@inline(always) pub fn sp(k: f32) -> simd<f32, 4> { std.simd.f32x4.splat(k) }
+/// A grey vector with a zero fourth lane; for adding to one.
+@inline(always) pub fn g3(k: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([k, k, k, 0.0]) }
+@inline(always) pub fn vx(a: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(a, 0) }
+@inline(always) pub fn vy(a: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(a, 1) }
+@inline(always) pub fn vz(a: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(a, 2) }
+@inline(always) pub fn dot(a: simd<f32, 4>, b: simd<f32, 4>) -> f32 {
+    let m = a * b
+    vx(m) + vy(m) + vz(m)
+}
+@inline(always) pub fn cross(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> {
+    let ax = vx(a)
+    let ay = vy(a)
+    let az = vz(a)
+    let bx = vx(b)
+    let by = vy(b)
+    let bz = vz(b)
+    v3(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
+}
+@inline(always) pub fn norm(a: simd<f32, 4>) -> simd<f32, 4> {
+    let l = dot(a, a)
+    if l > 1.0e-30 { a * sp(1.0 / l.sqrt()) } else { v3(0.0, 1.0, 0.0) }
+}
+@inline(always) pub fn mix3(a: simd<f32, 4>, b: simd<f32, 4>, t: f32) -> simd<f32, 4> { a + (b - a) * sp(t) }
+
+@inline(always) pub fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline(always) pub fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline(always) pub fn fabs(a: f32) -> f32 { std.f32.abs(a) }
+@inline(always) pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 { fmin(fmax(x, lo), hi) }
+@inline(always) pub fn sat(x: f32) -> f32 { fmin(fmax(x, 0.0), 1.0) }
+@inline(always) pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline(always) pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+/// Rises over `[a, b]`, holds, and falls over `[c, d]`.
+@inline(always) pub fn pulse(a: f32, b: f32, c: f32, d: f32, x: f32) -> f32 { smooth(a, b, x) * (1.0 - smooth(c, d, x)) }
+@inline(always) pub fn gauss(x: f32, w: f32) -> f32 { (0.0 - x * x / (w * w)).exp() }
+@inline(always) pub fn sq(x: f32) -> f32 { x * x }
+@inline(always) pub fn umin(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+/// `x - floor(x)`.
+@inline(always) pub fn fract(x: f32) -> f32 { x - std.f32.floor(x) }
+/// Distance to the nearest line of a grid with pitch `p`.
+@inline(always) pub fn grid_dist(x: f32, p: f32) -> f32 {
+    let f = fract(x / p + 0.5) - 0.5
+    fabs(f) * p
+}
+
+/// An affine transform: three basis columns and a translation.
+@derive(Copy)
+pub struct Xf { x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, t: simd<f32, 4> }
+
+pub fn xf_id() -> Xf { Xf { x: v3(1.0, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, 1.0), t: sp(0.0) } }
+@inline(always) pub fn xf_dir(m: Xf, d: simd<f32, 4>) -> simd<f32, 4> { m.x * sp(vx(d)) + m.y * sp(vy(d)) + m.z * sp(vz(d)) }
+@inline(always) pub fn xf_pt(m: Xf, p: simd<f32, 4>) -> simd<f32, 4> { xf_dir(m, p) + m.t }
+/// `mul(a, b)` applies `b` first.
+pub fn mul(a: Xf, b: Xf) -> Xf { Xf { x: xf_dir(a, b.x), y: xf_dir(a, b.y), z: xf_dir(a, b.z), t: xf_pt(a, b.t) } }
+pub fn move_by(x: f32, y: f32, z: f32) -> Xf { Xf { t: v3(x, y, z), ..xf_id() } }
+pub fn scale3(x: f32, y: f32, z: f32) -> Xf { Xf { x: v3(x, 0.0, 0.0), y: v3(0.0, y, 0.0), z: v3(0.0, 0.0, z), t: sp(0.0) } }
+pub fn scale1(k: f32) -> Xf { scale3(k, k, k) }
+pub fn rot_x(a: f32) -> Xf {
+    let c = a.cos()
+    let s = a.sin()
+    Xf { x: v3(1.0, 0.0, 0.0), y: v3(0.0, c, s), z: v3(0.0, 0.0 - s, c), t: sp(0.0) }
+}
+pub fn rot_y(a: f32) -> Xf {
+    let c = a.cos()
+    let s = a.sin()
+    Xf { x: v3(c, 0.0, 0.0 - s), y: v3(0.0, 1.0, 0.0), z: v3(s, 0.0, c), t: sp(0.0) }
+}
+pub fn rot_z(a: f32) -> Xf {
+    let c = a.cos()
+    let s = a.sin()
+    Xf { x: v3(c, s, 0.0), y: v3(0.0 - s, c, 0.0), z: v3(0.0, 0.0, 1.0), t: sp(0.0) }
+}

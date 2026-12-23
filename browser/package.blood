@@ -1,0 +1,8 @@
+Package {
+    name: "dax_web"
+    deps: [Dep {name:"finding_dax", source:.Path {path:"../game"}}]
+    ffi: Ffi {
+        symbols: ["dive","next_frame","present","clip"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

@@ -1,0 +1,176 @@
+namespace finding_dax
+
+pub const MID: f32 = 888.889
+pub const TOOLS_Y: f32 = 936.0
+pub const FULL_X: f32 = 1712.0
+pub const AUDIO_X: f32 = 1638.0
+pub const PAUSE_X: f32 = 1564.0
+
+priv fn Canvas.stroke(mut c: Canvas, x: f32, y: f32, u: f32, v: f32, width: f32, color: u32, alpha: f32) {
+    let r=width*0.5
+    let a=u-x
+    let b=v-y
+    let ink=tint(color)
+    let d=fmax(a*a+b*b,0.0001)
+    let k=c.scale
+    for j in clip_int((fmin(y,v)-r)*k-1.0,c.height)..clip_int((fmax(y,v)+r)*k+1.0,c.height) {
+        for i in clip_int((fmin(x,u)-r)*k-1.0,c.width)..clip_int((fmax(x,u)+r)*k+1.0,c.width) {
+            let dx=(i.to_f32()+0.5)/k-x
+            let dy=(j.to_f32()+0.5)/k-y
+            let h=sat((dx*a+dy*b)/d)
+            let inside=sat(0.5+k*(r-(sq(dx-h*a)+sq(dy-h*b)).sqrt()))
+            let idx=j*c.width+i
+            c.buf[idx]=composite(c.buf[idx],rgba(ink,alpha*inside))
+        }
+    }
+}
+priv fn Canvas.dot_at(mut c: Canvas, x: f32, y: f32, r: f32, color: u32, a: f32) {
+    c.stroke(x,y,x,y,2.0*r,color,a)
+}
+priv fn Canvas.caption(mut c: Canvas, f: Font, label: str, x: f32, y: f32, size: f32, col: u32, op: f32) {
+    let d=fmax(2.0,size*0.075)
+    c.text(f,label,x,y+d*1.54,size,0x021031,0.61*op)
+    c.text(f,label,x,y+d,size,0x06214e,op)
+    c.text(f,label,x,y,size,col,op)
+}
+priv fn Canvas.prompt(mut c: Canvas, f: Font, label: str, y: f32, t: f32) {
+    let gap=f.measure(label)*16.0+24.0+4.0*(t*4.5).sin()
+    for d in [-1.0f32,1.0f32] {
+        let x=MID+d*gap
+        c.stroke(x,y,x+d*14.0,y-10.0,6.5,0xffdb4a,1.0)
+        c.stroke(x,y,x+d*14.0,y+10.0,6.5,0xffdb4a,1.0)
+    }
+    c.caption(f,label,MID, y+2.2,32.0,0xb65313,1.0)
+    c.text(f,label,MID,y-1.1,32.0,0xffe673,1.0)
+}
+priv fn Canvas.title(mut c: Canvas, f: Font, s: [f32]) {
+    if s[DAX_ALPHA]>0.0 {
+        let a=s[DAX_ALPHA]
+        let size=0.966*s[DAX_SCALE]
+        for j in 0u32..2 {
+            let col=if j==0 { 0x043777u32 } else { 0xffffffu32 }
+            let x=MID-266.0*size
+            let y=220.0-147.0*size+(1.0-j.to_f32())*7.0
+            c.text(f,"FINDING",x+20.0*size+f.measure("FINDING")*23.0*size,y+46.0*size,46.0*size,col,a)
+            c.fill(f.logo,x,y,size,col,a)
+        }
+    }
+    if s[BLOOD_ALPHA]>0.0 {
+        let a=s[BLOOD_ALPHA]
+        let k=s[BLOOD_SCALE]
+        let h=k*146.0
+        let x=MID-f.measure("BLOOD")*h*0.5+f.measure("FINDING")*22.0*k
+        c.caption(f,"FINDING",x,220.0-80.0*k,k*44.0,0xffffff,a)
+        if s[AGE]>=IMPACT { c.caption(f,"BLOOD",MID,220.0+27.0*k,h,0xffffff,a) }
+    }
+}
+
+priv fn heart() -> Path {
+    let p=Path.new()
+    p.begin(0.0,25.0)
+    p.curve(-35.0,2.0,-23.0,-17.0)
+    p.curve(-13.0,-31.0,0.0,-17.0)
+    p.curve(13.0,-31.0,23.0,-17.0)
+    p.curve(35.0,2.0,0.0,25.0)
+    p.close()
+    p
+}
+priv fn Canvas.race_hud(mut c: Canvas, f: Font, s: [f32]) {
+    let p=heart()
+    for j in 0u32..3 {
+        let x=105.0+64.0*j.to_f32()
+        let alive=j.to_f32()<s[LIVES]
+        c.fill(p,x,71.0,1.17,0x360620,1.0)
+        c.fill(p,x,68.0,1.15,if alive {0xffe4ac} else {0xb77979},1.0)
+        c.fill(p,x,68.0,0.98,if alive {0xff493a} else {0x370f23},1.0)
+    }
+    let x=MID-296.0
+    let end=x+592.0*s[PROGRESS]
+    c.stroke(x,66.0,x+592.0,66.0,21.0,0xffead2,0.94)
+    c.stroke(x,66.0,x+592.0,66.0,16.0,0x27081d,1.0)
+    c.stroke(x,66.0,end,66.0,14.0,0xffcd51,1.0)
+    c.stroke(end-8.0,66.0,end+9.0,66.0,29.0,0xfff1ce,1.0)
+    c.stroke(end-8.0,66.0,end+9.0,66.0,24.0,0xffa31c,1.0)
+    c.dot_at(end+13.0,63.0,3.0,0x53252d,1.0)
+    for d in [-1.0f32,1.0f32] { c.stroke(end-16.0,66.0,end-31.0,66.0+d*9.0,7.0,0xffec92,1.0) }
+    c.dot_at(1616.0,66.0,22.0,0xffab18,0.38)
+    c.dot_at(1616.0,66.0,17.0,0xffad18,1.0)
+    c.dot_at(1614.0,63.0,14.0,0xffde58,1.0)
+    c.dot_at(1611.0,60.0,6.0,0xffffea,1.0)
+    c.caption(f,"${s[SCORE].to_u32()}",1671.0,66.0,29.0,0xfff9df,1.0)
+    if s[AIM]>0.0 { c.caption(f,"!",530.0,1000.0-s[LOCK],69.0,0xffef86,1.0) }
+    if s[HINT]>0.0 { c.caption(f,"W / S   Swim     -     Space   Dash",MID,851.0,21.0,0xfff8e7,s[HINT]) }
+    c.dot_at(72.0,928.0,43.0,0x5f1a39,0.91)
+    for j in 0u32..80 {
+        let a=j.to_f32()/80.0
+        c.dot_at(72.0+38.0*(TAU*a).sin(),928.0-38.0*(TAU*a).cos(),3.0,0xffe36e,if a<s[READY] {1.0} else {0.14})
+    }
+    for x in [56.0f32,73.0f32] {
+        c.stroke(x,915.0,x+12.0,928.0,6.0,0xffefbb,1.0)
+        c.stroke(x,941.0,x+12.0,928.0,6.0,0xffefbb,1.0)
+    }
+}
+
+pub fn playable(mode: f32) -> bool { mode==INTRO || mode==RUN || mode==FINALE }
+priv fn Canvas.tools(mut c: Canvas, playing: bool, muted: bool) {
+    let y=TOOLS_Y
+    for x in [PAUSE_X,AUDIO_X,FULL_X] {
+        if x==PAUSE_X && !playing { continue }
+        c.dot_at(x,y,31.0,0xc0f4ff,0.44)
+        c.dot_at(x,y,29.5,0x001b47,0.81)
+    }
+    if playing {
+        for x in [PAUSE_X-5.5,PAUSE_X+5.5] { c.stroke(x,y-9.0,x,y+9.0,5.0,0xffffff,1.0) }
+    }
+    c.stroke(AUDIO_X-11.0,y,AUDIO_X-6.0,y,10.0,0xffffff,1.0)
+    for d in [-1.0f32,1.0f32] {
+        c.stroke(AUDIO_X-9.0,y,AUDIO_X-3.0,y+d*8.0,5.0,0xffffff,1.0)
+        for side in [-1.0f32,1.0f32] {
+            let x=FULL_X+d*11.0
+            let py=y+side*11.0
+            c.stroke(x,py,x-6.0*d,py,3.5,0xffffff,1.0)
+            c.stroke(x,py,x,py-6.0*side,3.5,0xffffff,1.0)
+        }
+    }
+    c.stroke(AUDIO_X-3.0,y-8.5,AUDIO_X-3.0,y+8.5,4.0,0xffffff,1.0)
+    if muted {
+        c.stroke(AUDIO_X+4.0,y-5.0,AUDIO_X+14.0,y+5.0,3.0,0xffdb8f,1.0)
+        c.stroke(AUDIO_X+4.0,y+5.0,AUDIO_X+14.0,y-5.0,3.0,0xffdb8f,1.0)
+    } else {
+        for i in 0u32..14 {
+            let a=i.to_f32()*0.123-0.8
+            for r in [7.0f32,14.0f32] { c.dot_at(AUDIO_X+r*a.cos(),y+r*a.sin(),1.85,0xffffff,1.0) }
+        }
+    }
+}
+
+pub fn Canvas.hud(mut c: Canvas, f: Font, s: [f32], paused: bool, muted: bool) {
+    let mode=s[MODE]
+    let lost=mode==CAUGHT && s[AGE]>0.84
+    let won=mode==END
+    if paused {
+        for x in mut c.buf { x=0xff000000|((x&0xfefefe)>>1) }
+        c.caption(f,"PAUSED",MID,378.0,78.0,0xffffff,1.0)
+        c.caption(f,"W / S   Swim     -     Space   Dash",MID,479.0,25.0,0xfff5db,1.0)
+        c.prompt(f,"RESUME",641.0,s[CLOCK])
+    } else {
+        c.title(f,s)
+        if mode==HOME { c.prompt(f,"PRESS START",840.0,s[CLOCK]) }
+        if mode==RUN { c.race_hud(f,s) }
+        if s[FRIENDS]>0.0 {
+            let line=if s[FRIENDS]==1.0 { "Anyway..." } else { "Anyway, let's be friends!" }
+            c.caption(f,line,MID,840.0,31.0,0xfff8e7,1.0)
+        }
+        if s[WIN]>0.0 { c.caption(f,"REEF CLEARED!",MID,380.0,72.0,0xffffff,s[WIN]) }
+        if lost || won {
+            let y=if won { 128.0f32 } else { 380.0f32 }
+            c.caption(f,if won { "THE END" } else { "CAUGHT!" },MID,y,78.0,0xffffff,1.0)
+            let label=if won { "Reef cleared" } else { "Dive cut short" }
+            let pearls=s[SCORE].to_u32()
+            c.caption(f,"$label   -   $pearls pearls",MID,y+104.0,25.0,0xfff8e7,1.0)
+            c.prompt(f,if won { "PLAY AGAIN" } else { "TRY AGAIN" },if won {800.0} else {640.0},s[CLOCK])
+            c.caption(f,"REPLAY INTRO",MID,if won {903.0} else {747.0},19.0,0xffffff,1.0)
+        }
+    }
+    c.tools(playable(mode) && !paused,muted)
+}

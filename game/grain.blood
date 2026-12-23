@@ -1,0 +1,48 @@
+/// Procedural noise: gradient, value, cellular and their fractal sums.
+namespace finding_dax
+
+@inline(always) @overflow(wrap) priv fn lat(x: i32, y: i32, z: i32) -> u32 {
+    let h = x.to_u32() * 0x8da6b343 ^ y.to_u32() * 0xd8163841 ^ z.to_u32() * 0xcb1ab31f
+    h = h ^ (h >> 15)
+    h = h * 0x2c1b3c6d
+    h ^ (h >> 12)
+}
+@inline(always) priv fn fade(t: f32) -> f32 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+@inline(always) priv fn us(x: u32) -> simd<u32, 4> { std.simd.u32x4.splat(x) }
+/// Four corners of a lattice cell at once: hash, pick a gradient, and dot it with the offset.
+@inline(always) @overflow(wrap) priv fn corners(hx: simd<u32, 4>, hy: simd<u32, 4>, hz: u32, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>) -> simd<f32, 4> {
+    let h = hx ^ hy ^ us(hz)
+    h = h ^ (h >> us(15))
+    h = h * us(0x2c1b3c6d)
+    h = h ^ (h >> us(12))
+    let u = std.simd.f32x4.select((h & us(8)) == us(0), x, y)
+    let v = std.simd.f32x4.select((h & us(12)) == us(0), y, std.simd.f32x4.select((h & us(13)) == us(12), x, z))
+    std.simd.f32x4.select((h & us(1)) == us(0), u, sp(0.0) - u) + std.simd.f32x4.select((h & us(2)) == us(0), v, sp(0.0) - v)
+}
+
+/// Gradient noise in about `[-1, 1]`.
+@overflow(wrap) pub fn noise(p: simd<f32, 4>) -> f32 {
+    let fx = std.f32.floor(vx(p))
+    let fy = std.f32.floor(vy(p))
+    let fz = std.f32.floor(vz(p))
+    let x = vx(p) - fx
+    let y = vy(p) - fy
+    let z = vz(p) - fz
+    let i = fx.to_i32().to_u32() * 0x8da6b343
+    let j = fy.to_i32().to_u32() * 0xd8163841
+    let k = fz.to_i32().to_u32() * 0xcb1ab31f
+    let i1 = i + 0x8da6b343
+    let j1 = j + 0xd8163841
+    let hx = std.simd.u32x4.from_array([i, i1, i, i1])
+    let hy = std.simd.u32x4.from_array([j, j, j1, j1])
+    let ax = v4(x, x - 1.0, x, x - 1.0)
+    let ay = v4(y, y, y - 1.0, y - 1.0)
+    let lo = corners(hx, hy, k, ax, ay, sp(z))
+    let hi = corners(hx, hy, k + 0xcb1ab31f, ax, ay, sp(z - 1.0))
+    let q = lo + (hi - lo) * sp(fade(z))
+    let u = fade(x)
+    let v = fade(y)
+    dot4(q, v4((1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v))
+}
+@inline(always) priv fn dot4(a: simd<f32, 4>, b: simd<f32, 4>) -> f32 { std.simd.f32x4.reduce_add(a * b) }

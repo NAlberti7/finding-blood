@@ -1,0 +1,182 @@
+namespace finding_dax
+
+pub struct Canvas { width: u64, height: u64, scale: f32, buf: Vec<u32> }
+@derive(Copy)
+pub struct XY { x: f32, y: f32 }
+@derive(Copy)
+pub struct Edge { from: XY, to: XY }
+pub struct Path { edges: Vec<Edge>, first: XY, pen: XY, advance: f32 }
+pub struct Font { glyphs: Vec<Path>, logo: Path }
+
+pub fn Path.new() -> Path {
+    let pen=XY { x:0.0,y:0.0 }
+    Path { edges:[], first:pen, pen, advance:0.0 }
+}
+pub fn Path.begin(mut p: Path, x: f32, y: f32) {
+    p.pen=XY {x,y}
+    p.first=p.pen
+}
+pub fn Path.line(mut p: Path, x: f32, y: f32) {
+    let b=XY {x,y}
+    if y!=p.pen.y { p.edges.push(Edge { from:p.pen, to:b }) }
+    p.pen=b
+}
+pub fn Path.close(mut p: Path) { let b=p.first; p.line(b.x,b.y) }
+pub fn Path.curve(mut p: Path, cx: f32, cy: f32, x: f32, y: f32) {
+    let a=p.pen
+    for i in 1u32..11 {
+        let t=i.to_f32()*0.1
+        p.line(mix(mix(a.x,cx,t),mix(cx,x,t),t),mix(mix(a.y,cy,t),mix(cy,y,t),t))
+    }
+}
+
+/// Original cutout lettering with Dax swimming inside the D.
+priv fn wordmark() -> Path {
+    let p=Path.new()
+    p.begin(18.0,82.0); p.line(107.0,82.0); p.curve(197.0,82.0,197.0,161.0)
+    p.curve(197.0,241.0,108.0,241.0); p.line(18.0,241.0); p.close()
+    p.begin(64.0,164.0); p.curve(97.0,200.0,135.0,168.0)
+    p.line(158.0,182.0); p.line(153.0,165.0); p.line(158.0,148.0); p.line(135.0,163.0)
+    p.curve(97.0,126.0,64.0,164.0); p.close()
+    p.begin(83.0,160.0)
+    for j in 1u32..17 {
+        let a=j.to_f32()*PI*0.125
+        p.line(79.0+4.0*a.cos(),160.0+4.0*a.sin())
+    }
+    p.close()
+    p.begin(185.0,241.0); p.line(244.0,82.0); p.line(306.0,82.0)
+    p.line(366.0,241.0); p.line(304.0,241.0); p.line(298.0,217.0)
+    p.line(249.0,217.0); p.line(243.0,241.0); p.close()
+    p.begin(259.0,181.0); p.line(288.0,181.0); p.line(274.0,132.0); p.close()
+    p.begin(331.0,82.0); p.line(398.0,82.0); p.line(427.0,119.0)
+    p.line(457.0,82.0); p.line(526.0,82.0); p.line(463.0,159.0)
+    p.line(529.0,241.0); p.line(459.0,241.0); p.line(427.0,199.0)
+    p.line(396.0,241.0); p.line(370.0,241.0); p.line(358.0,209.0); p.line(392.0,159.0); p.close()
+    p.begin(0.0,238.0); p.curve(125.0,301.0,270.0,262.0); p.curve(447.0,220.0,532.0,273.0)
+    p.curve(424.0,237.0,270.0,279.0); p.curve(116.0,325.0,0.0,238.0); p.close()
+    p
+}
+
+pub fn le16(b: [u8], k: u64) -> u32 { b[k].to_u32()+256*b[k+1].to_u32() }
+pub fn signed16(b: [u8], k: u64) -> f32 {
+    let v=le16(b,k).to_f32()
+    if v>=32768.0 { v-65536.0 } else { v }
+}
+
+/// Inter Tight outline data: cap height, then advance and quadratic
+/// contours per printable ASCII character. Adjacent controls share a midpoint.
+pub fn Font.decode(bytes: [u8]) -> Font {
+    let cap=le16(bytes,0).to_f32()
+    let k=2u64
+    let glyphs: Vec<Path>=[]
+    for code in 32u32..127 {
+        let p=Path.new()
+        p.advance=le16(bytes,k).to_f32()/cap
+        let contours=le16(bytes,k+2)
+        k+=4
+        for part in 0..contours {
+            let n=le16(bytes,k).to_u64()
+            k+=2
+            let pts: Vec<XY>=[]
+            let flags: Vec<bool>=[]
+            for i in 0..n {
+                pts.push(XY { x:signed16(bytes,k)/cap, y:-signed16(bytes,k+2)/cap })
+                flags.push(bytes[k+4]!=0)
+                k+=5
+            }
+            let a=pts[0]
+            let b=pts[n-1]
+            let first=if flags[0] { a } else if flags[n-1] { b } else { XY {x:(a.x+b.x)*0.5,y:(a.y+b.y)*0.5} }
+            p.begin(first.x,first.y)
+            let i=if flags[0] { 1u64 } else { 0u64 }
+            while i<n {
+                let q=pts[i]
+                if flags[i] { p.line(q.x,q.y) }
+                else {
+                    let r=if i+1<n { pts[i+1] } else { first }
+                    if i+1==n || flags[i+1] { p.curve(q.x,q.y,r.x,r.y); i+=1 }
+                    else { p.curve(q.x,q.y,(q.x+r.x)*0.5,(q.y+r.y)*0.5) }
+                }
+                i+=1
+            }
+            p.close()
+        }
+        glyphs.push(move p)
+    }
+    Font { glyphs:move glyphs,logo:wordmark() }
+}
+
+pub fn Canvas.fill(mut c: Canvas, path: Path, x: f32, y: f32, size: f32, color: u32, alpha: f32) {
+    if path.edges.len()==0 || size<=0.0 || alpha<=0.0 { return }
+    let k=size*c.scale
+    let left=c.width.to_f32()
+    let top=c.height.to_f32()
+    let right=0.0f32
+    let bottom=0.0f32
+    let ox=x*c.scale
+    let oy=y*c.scale
+    for e in path.edges {
+        left=fmin(left,ox+k*fmin(e.from.x,e.to.x))
+        right=fmax(right,ox+k*fmax(e.from.x,e.to.x))
+        top=fmin(top,oy+k*fmin(e.from.y,e.to.y))
+        bottom=fmax(bottom,oy+k*fmax(e.from.y,e.to.y))
+    }
+    let start=clip_int(left,c.width)
+    let end=clip_int(right+1.0,c.width)
+    if end<=start { return }
+    let row=floats(end-start)
+    let xs=Vec.with_capacity<XY>(64)
+    let ink=tint(color)
+    for j in clip_int(top,c.height)..clip_int(bottom+1.0,c.height) {
+        for v in mut row { v=0.0 }
+        for tap in 0u32..3 {
+            let h=(j.to_f32()+(tap.to_f32()+0.5)/3.0-oy)/k
+            xs.clear()
+            for edge in path.edges {
+                let a=edge.from
+                let b=edge.to
+                if (a.y>h)==(b.y>h) { continue }
+                let hit=XY {x:ox+k*mix(a.x,b.x,(h-a.y)/(b.y-a.y)),y:if b.y>a.y {1.0} else {-1.0}}
+                let ix=xs.len()
+                xs.push(hit)
+                while ix>0 && xs[ix-1].x>hit.x {
+                    xs[ix]=xs[ix-1]
+                    ix-=1
+                }
+                xs[ix]=hit
+            }
+            // Font strokes overlap. Fill by winding number to preserve the counters.
+            let winding=0.0f32
+            for ix in 1..xs.len() {
+                winding+=xs[ix-1].y
+                if winding==0.0 { continue }
+                let a=xs[ix-1].x
+                let b=xs[ix].x
+                for i in clip_int(a,end)..clip_int(b+1.0,end) {
+                    if i<start { continue }
+                    let l=i.to_f32()
+                    row[i-start]+=sat(fmin(b,l+1.0)-fmax(a,l))/3.0
+                }
+            }
+        }
+        for i in start..end {
+            let idx=j*c.width+i
+            c.buf[idx]=composite(c.buf[idx],rgba(ink,row[i-start]*alpha))
+        }
+    }
+}
+
+pub fn Font.measure(f: Font, label: str) -> f32 {
+    let length=0.0f32
+    for i in 0..label.len() { length+=f.glyphs[label.byte(i).to_u64()-32].advance }
+    length
+}
+
+pub fn Canvas.text(mut c: Canvas, font: Font, label: str, x: f32, y: f32, height: f32, color: u32, opacity: f32) {
+    let pos=x-0.5*font.measure(label)*height
+    for i in 0..label.len() {
+        let glyph=font.glyphs[label.byte(i).to_u64()-32]
+        c.fill(glyph,pos,y+0.5*height,height,color,opacity)
+        pos+=glyph.advance*height
+    }
+}

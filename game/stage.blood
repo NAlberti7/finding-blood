@@ -1,0 +1,307 @@
+namespace finding_dax
+
+// An instance uses three axes, translation and four performance controls.
+// The GPU reads these four columns directly from the Blood frame buffer.
+pub fn place(mut stream: [f32], slot: u32, pose: Xf, a: f32, b: f32, fog: f32, glow: f32) {
+    let k = slot.to_u64()
+    let n = stream[k].to_u32()
+    if n>=COPIES { return }
+    let base = SLOTS.to_u64()+(k*COPIES.to_u64()+n.to_u64())*STRIDE
+    write3(mut stream,base,pose.x)
+    write3(mut stream,base+3,pose.y)
+    write3(mut stream,base+6,pose.z)
+    write3(mut stream,base+9,pose.t)
+    stream[base+12]=a
+    stream[base+13]=b
+    stream[base+14]=fog
+    stream[base+15]=glow
+    stream[k]+=1.0
+}
+priv fn at(x: f32, y: f32, z: f32, radius: f32) -> Xf {
+    Xf { t:v3(x,y,z), ..scale1(radius) }
+}
+
+priv fn backdrop(mut stream: [f32], s: [f32], w: f32) {
+    let t = s[CLOCK]
+    let travel = s[TRAVEL]*357.0
+    let race = s[RED]
+    let span = fmin(1.0,w/980.0)
+    // Three planes of reef. In the lagoon the tall outcrops frame the
+    // portrait. During a run they recede below the safe swimming lane.
+    for bank in 0u32..3 {
+        let f = bank.to_f32()
+        let spacing = (450.0-f*54.0)*span
+        let count = (w/spacing).to_u32()+4
+        for i in 0..count {
+            let id = i+bank*31
+            let u = fract((i.to_f32()+0.42*bank.to_f32()-(travel*(0.18+f*0.33)+19.0*t)/spacing)/count.to_f32())
+            let x = (u*count.to_f32()-1.5)*spacing
+            let edge = smooth(0.21,0.54,fabs(x/w-0.5))
+            let h = dice(id)*115.0-96.0+edge*278.0-f*52.0
+            let scale = (1.49-f*0.23)*(0.93+0.43*dice(id+31))*span
+            let y = mix(h,h*0.23-133.0+65.0*(1.0-span),race)
+            let pose = mul(at(x,y,-1247.0+343.0*f,scale),rot_y(dice(id+491)*TAU))
+            place(mut stream,REEF+id%3,pose,t,0.0,0.72-0.331*f,0.0)
+        }
+    }
+    // Close coral on the two edges stays anchored during the splash screen.
+    for side in [0.0f32,1.0f32] {
+        for j in 0u32..3 {
+            let n = j.to_f32()
+            let x = mix(0.0,w,side)+(1.0-2.0*side)*(n*186.0-67.0)*span
+            let y = 225.0-153.0*n+46.0*side-557.0*race
+            let p = mul(at(x,y,-258.0+102.0*n,span*1.34),rot_y(1.86*side+0.62*n+0.22))
+            place(mut stream,REEF+(j+side.to_u32()*2)%3,p,t,0.0,0.069,0.0)
+        }
+    }
+    for bank in 0u32..6 {
+        let a = bank.to_f32()
+        let right = bank%2==0
+        let sign = if right { 1.0f32 } else { -1.0f32 }
+        let cx = (fract(0.118+a*0.267+(sign*t*(27.0+3.1*a)-travel*0.29)/(w+460.0))*(w+460.0))-230.0
+        let cy = 246.0+366.0*dice(bank*33)+42.0*(t*0.5+a).sin()+a*53.0
+        for j in 0u32..17 {
+            let id = bank*53+j
+            let d = dice(id)*2.0-1.0
+            let size = (7.0+11.0*dice(id+513))*span
+            let x = cx+d*245.0+18.0*(t*1.7+id.to_f32()).cos()
+            let y = cy+(2.0*dice(id+276)-1.0)*(88.0-48.0*fabs(d))+17.0*(t*1.2+d*3.0).cos()
+            let yaw = if right { 0.0 } else { PI }
+            let xf = mul(at(x,y,-969.0+25.0*a,size),mul(rot_z(0.19*(x*0.05+t).cos()),rot_y(yaw+0.35*(t*4.0+d*8.0).sin())))
+            place(mut stream,FISH,xf,t+d*2.0,a,0.4+0.1*a,0.0)
+        }
+    }
+    for j in 0u32..329 {
+        let x = fract(dice(j*7)+0.019*(t*0.76+j.to_f32()).cos()-travel*0.83/w)*w
+        let y = fract(dice(j+27)+t*(0.003+0.017*dice(j+77)))*1000.0
+        place(mut stream,FLECK,at(x,y,433.0,0.53+sq(dice(j*51))*2.7),0.0,0.0,0.0,dice(j*9)*0.6)
+    }
+    // Little families of bubbles released from vents.
+    for j in 0u32..77 {
+        let a = (j/7).to_f32()
+        let n = dice(j*6)
+        let phase = fract(t*(0.048+a*0.005)+a*0.69+n*0.15)
+        let y = phase*1110.0-55.0
+        let x = fract(0.056+0.288*a+0.04*n+0.016*(t*1.4+6.0*phase+n).cos()-travel*0.72/w)*w
+        let r = span*(2.1+14.5*sq(sq(dice(j+14))))*(phase+0.6)
+        place(mut stream,AIR,at(x,y,-306.0,r),t,0.0,0.0,0.65)
+    }
+}
+
+priv fn puff(mut stream: [f32], x: f32, y: f32, age: f32, scale: f32, count: u32) {
+    if age<0.0 || age>1.88 { return }
+    for i in 0..count {
+        let a = TAU*dice(i+18)
+        let radius = scale*(1.0-(-age*4.7).exp())*dice(i+19)
+        let r = (2.0+17.0*sq(dice(i*17)))*smooth(1.76,0.55,age)
+        place(mut stream,AIR,at(x+radius*a.sin(),y+radius*a.cos()+age*188.0,563.0,r),age,0.0,0.0,0.88)
+    }
+}
+
+priv fn hero(mut stream: [f32], s: [f32], x: f32, y: f32, k: f32, facing: f32, look: f32, bank: f32, panic: f32) {
+    if k<0.1 { return }
+    let t = s[CLOCK]
+    let pose = mul(at(x,y,189.0,k),rot_z(bank))
+    let turn = mul(rot_y(look+0.044*(t*3.87).sin()),rot_x(0.061+0.088*(t*2.87).sin()))
+    let torso = mul(pose,mul(rot_y(facing),rot_z(0.143*(t*1.73).sin())))
+    let blink = gauss(fract(t*0.31)-0.781,0.016)
+    let hit = if s[SHIELD]>0.0 { 0.32+0.28*(t*46.0).sin() } else { s[SURGE]*0.42 }
+    place(mut stream,DAX,mul(pose,turn),blink,panic,0.0,hit)
+    place(mut stream,TAIL,torso,s[BEAT],panic,0.0,hit)
+    for j in 0u32..23 {
+        let p = fract(t*(0.81+panic*0.77)+dice(j*51))
+        let r = k*(0.019+0.047*dice(j))*smooth(1.0,0.3,p)
+        let q = xf_pt(torso,v3(0.277*(p*9.0).cos(),dice(j+7)*0.81-0.41+p*p,-2.19-2.37*p))
+        let z = (1.0-p)*(0.71+0.28*s[SURGE])
+        place(mut stream,AIR,at(vx(q),vy(q),vz(q),r),t,0.0,0.0,z)
+    }
+}
+
+priv fn predator(mut stream: [f32], s: [f32], x: f32, y: f32, k: f32, face: f32, yaw: f32, tilt: f32, expression: Mouth) {
+    let pose = mul(at(x,y,21.0,k),rot_z(tilt))
+    let skull = mul(pose,rot_y(face))
+    let bend = yaw-face+0.108*(s[CLOCK]*3.8).sin()
+    place(mut stream,SHARK,skull,bend,0.0,0.0,0.0)
+    for part in [UPPER,LOWER] {
+        place(mut stream,part,skull,sat(expression.gape),expression.spread,0.0,expression.sneer)
+    }
+    place(mut stream,FACE,skull,0.0,0.0,0.0,0.0)
+}
+
+priv fn opening(mut stream: [f32], s: [f32], w: f32) {
+    let t = if s[MODE]==HOME { 0.0f32 } else { s[AGE] }
+    let clock = s[CLOCK]
+    let turn = pulse(1.28,2.98,3.87,4.92,t)
+    let surprise = pulse(4.62,4.88,5.75,6.82,t)
+    let rise = smooth(4.73,5.28,t)
+    let run = smooth(5.56,7.32,t)
+    let k = fmin(243.0,w*0.291)
+    let sz = mix(k*(1.0+0.227*turn-0.31*rise),size_dax(w),run)
+    let x = w*0.5+k*(0.87-0.64*turn)+0.022*w*clock.sin()
+    let y = 400.0+21.0*(1.97*clock).sin()+turn*27.0-59.0*surprise
+    let px = mix(mix(x,w*0.817,rise),0.421*w,run)
+    let py = mix(y,500.0,run)
+    hero(mut stream,s,px,py,sz,1.36-0.83*turn+0.137*(clock*1.83).cos(),0.361-0.39*turn+0.297*rise,0.084*(clock*2.1).cos()+0.37*surprise,rise)
+    if t>IMPACT-0.08 {
+        let scale = mix(fmin(226.0,w*0.204),size_shark(w),run)
+        let sx = w*(-0.32+0.532*smooth(4.71,5.39,t)-0.118*run)
+        let sy = 432.0-114.0*surprise+105.0*run
+        predator(mut stream,s,sx,sy,scale,0.54+0.142*run,1.21,0.124*surprise,
+            Mouth { gape: 0.22+surprise*0.68, spread: 0.36, sneer: 0.0 })
+        puff(mut stream,px,py,t-IMPACT,202.0,36)
+    }
+}
+
+priv fn race(mut stream: [f32], s: [f32], w: f32) {
+    let t = s[AGE]
+    let x = runner_x(s,w)
+    let y = s[Y]
+    let k = size_dax(w)
+    let jaw = size_shark(w)
+    for i in 1..gate_count() {
+        for j in 0u32..6 {
+            let (ox,oy,r,kind) = hazard(i,j,w,t)
+            if ox< -r*1.4 || ox>w+r*1.4 || oy< -r || oy>1000.0+r { continue }
+            let view = if kind==NETTLE { 0.0f32 } else { 0.43*(t*3.0).sin() }
+            let pose = mul(at(ox,oy,-195.0,r),rot_y(view))
+            place(mut stream,kind,pose,t+i.to_f32(),0.0,0.0,0.0)
+        }
+    }
+    for i in 2u64..71 {
+        let ox = gate_x(w,i.to_f32()*0.5-t)
+        if s[GEMS+i]>0.0 || ox< -20.0 || ox>w+20.0 { continue }
+        let oy = gem_y(i)
+        let p = at(ox,oy,-23.0,13.0+1.5*(t*5.0+i.to_f32()).sin())
+        place(mut stream,PEARL,p,t,0.0,0.0,0.0)
+        place(mut stream,FLECK,at(ox,oy,-24.0,41.0),1.0,0.0,0.0,1.0)
+    }
+    let sx = mix(w*0.094-0.038*w*s[AIM],x-1.126*jaw,s[BITE])
+    let snap = pulse(0.26,0.942,0.97,1.041,s[AIM])
+    let gape = (0.236+0.071*(t*4.0).sin())*(1.0-s[BITE])+0.812*snap
+    let strike = s[HUNTER]+jaw*(0.259+0.273*snap)
+    predator(mut stream,s,sx,strike,jaw,0.682+0.182*s[BITE],1.43,0.00071*(y-s[HUNTER]),
+        Mouth { gape, spread: 0.388*(1.0-s[BITE]), sneer: 0.21*s[AIM] })
+    if s[AIM]>0.0 {
+        for j in 0u32..16 {
+            let px = mix(sx+jaw*1.29,x,j.to_f32()/15.0)
+            place(mut stream,FLECK,at(px,s[LOCK],214.0,5.5+4.0*s[AIM]),2.0,0.0,0.0,1.0)
+        }
+    }
+    let tilt = 0.00054*s[DY]+0.04*(t*7.8).sin()
+    hero(mut stream,s,x,y,k,1.45,0.618,tilt,1.0)
+    puff(mut stream,x,y,(1.0-s[SHOCK])*1.94,153.0,33)
+    if s[SURGE]>0.0 { puff(mut stream,x-k*1.5,y,COOLDOWN-s[KICK],100.0,24) }
+}
+
+// Sample the head at any time so liquid already in the water stays
+// behind when the shark turns, even on a long frame or after a pause.
+pub fn head_pose(s: [f32], w: f32, t: f32, clock: f32) -> (f32,f32,f32,f32,f32) {
+    if s[MODE]==CAUGHT {
+        let out = smooth(0.76,1.29,t)
+        let x = mix(0.094,0.385,smooth(0.0,0.42,t))*w-out*0.29*w
+        return (x,mix(s[Y],423.0,out),size_shark(w),0.92-0.561*out,0.04)
+    }
+    let meet = smooth(0.0,1.68,t)
+    let salute = pulse(4.11,4.89,5.1,5.64,t)
+    let portrait = pulse(5.1,6.51,8.22,8.62,t)
+    let front = smooth(5.18,6.27,t)
+    let glance = smooth(7.17,7.32,t)
+    let turn = smooth(7.92,8.54,t)
+    let pounce = smooth(8.42,8.76,t)
+    let recoil = smooth(8.77,9.11,t)
+    let digest = smooth(9.24,9.83,t)
+    let burp = pulse(9.87,9.99,10.3,10.74,t)
+    let reset = smooth(10.97,11.9,t)
+    let r = fmin(201.0,0.176*w)*(1.0+0.257*portrait)
+    let k = mix(size_shark(w),r*(1.0+0.19*pounce+0.12*burp-0.37*reset),meet)
+    let x = w*mix(0.094,0.311+0.056*salute+0.037*portrait+0.302*pounce-0.083*recoil-0.03*digest,meet)
+    let y = mix(s[HUNTER]+0.259*size_shark(w),508.0+17.0*(clock*2.51).sin()+burp*57.0-57.0*reset,meet)
+    let look = 0.682+0.008*meet-0.69*front+0.281*glance+0.718*turn-0.994*digest
+    let roll = 0.097*(t*2.03).sin()+burp*0.177-0.1*turn+0.114*digest
+    (x,y,k,look,roll)
+}
+
+/// The last shot is held a beat too long. The glance precedes the body
+/// turn, then the mandible drops just before the lunge.
+priv fn friendship(mut stream: [f32], s: [f32], w: f32, lip: f32) {
+    let t = if s[MODE]==END { 11.74+s[AGE] } else { s[AGE] }
+    let clock = s[CLOCK]
+    let meet = smooth(0.0,1.68,t)
+    let peace = smooth(3.88,5.19,t)
+    let salute = pulse(4.11,4.89,5.1,5.64,t)
+    let front = smooth(5.18,6.27,t)
+    let turn = smooth(7.92,8.54,t)
+    let digest = smooth(9.24,9.83,t)
+    let burp = pulse(9.87,9.99,10.3,10.74,t)
+    let open = pulse(8.19,8.58,8.70,8.84,t)
+    let portrait = pulse(5.1,6.51,8.22,8.62,t)
+    let (shark_x,shark_y,scale,look,roll) = head_pose(s,w,t,clock)
+    let spit = exhale(t-SPIT)
+    // Rest between sentences, spread the smile on "friends", and pull
+    // just one corner up for a beat as the head turns toward Dax.
+    let round = 0.62*pulse(1.84,1.93,1.99,2.09,t)+0.96*burp+0.89*spit
+    let spread = 0.388*(1.0-meet)+0.16*pulse(1.98,2.18,2.53,2.78,t)
+        +0.189*pulse(2.92,3.02,3.04,3.137,t)-round
+        +pulse(3.16,4.38,7.12,7.56,t)+0.46*pulse(7.12,7.54,8.29,8.55,t)
+        +0.78*smooth(10.54,11.39,t)
+    let sneer = pulse(7.14,7.49,8.11,8.44,t)
+    let jaw = 0.236*(1.0-meet)+0.62*lip+open+0.42*spit+burp*(0.65+0.066*(t*30.0).sin())
+    predator(mut stream,s,shark_x,shark_y,scale,look,1.37-0.83*front+0.77*turn-0.82*digest,roll,
+        Mouth { gape: jaw, spread, sneer })
+    if t<8.78 {
+        let away = smooth(8.56,8.78,t)
+        // Draw Dax into the moving mouth in the shark's local units. A
+        // fixed drop in screen space would miss the teeth in portrait.
+        let mx = shark_x+scale*(0.89-0.31*away)
+        let my = shark_y+scale*(-0.226-0.42*open+0.81*roll)
+        let dx = mix(w*0.421,w*(0.706-0.05*portrait-0.046*salute),meet)
+        let dy = mix(s[Y],552.0+23.0*(clock*3.1).cos()+salute*61.0,meet)
+        dx = mix(dx,mx,smooth(8.49,8.71,t))
+        dy = mix(dy,my,smooth(8.31,8.615,t))
+        let k = mix(size_dax(w),fmin(194.0,0.145*w)*(1.0+0.221*portrait),meet)*(1.0-away)
+        let face = 0.68-1.25*meet+0.60*front
+        let bearing = 1.39-2.76*meet+0.62*front
+        hero(mut stream,s,dx,dy,k,bearing,face,0.113*(t*3.6).cos()-0.235*salute,1.0-peace)
+    }
+    // The bubbles rise in a heart just before both turn to the camera.
+    if t>=4.37 && t<6.43 {
+        let u = (t-4.37)/2.06
+        let size = fmin(6.0,w*0.0034)*smooth(0.0,0.39,u)
+        for j in 0u32..32 {
+            let a = TAU*j.to_f32()/32.0
+            let px = 16.0*a.sin()*sq(a.sin())
+            let py = 13.0*a.cos()-5.0*(a*2.0).cos()-2.0*(a*3.0).cos()-(4.0*a).cos()
+            let lift = 562.0+u*395.0+smooth(0.63,1.0,u)*81.0*dice(j)
+            let r = size*(1.06+0.97*dice(j*17))*smooth(1.0,0.76,u)
+            let drop = at(w*0.548+size*px,lift+size*py,489.0,r)
+            place(mut stream,AIR,drop,t,1.0,0.0,1.0)
+        }
+    }
+    puff(mut stream,w*0.53,530.0,t-5.27,157.0,21)
+    puff(mut stream,w*0.691,489.0,t-8.72,254.0,46)
+    blood_spit(mut stream,s,w,t,SPIT)
+    puff(mut stream,w*0.508,531.0-0.52*scale,t-9.96,165.0,48)
+}
+
+pub fn stage(s: [f32], mut stream: [f32], w: f32, lip: f32) {
+    for i in 0..SLOTS.to_u64() { stream[i]=0.0 }
+    backdrop(mut stream,s,w)
+    if s[MODE]<=INTRO {
+        opening(mut stream,s,w)
+    } else if s[MODE]==RUN {
+        race(mut stream,s,w)
+    } else if s[MODE]==CAUGHT {
+        let t = s[AGE]
+        let snap = smooth(0.0,0.42,t)
+        let (x,y,k,look,roll) = head_pose(s,w,t,s[CLOCK])
+        let spit = exhale(t-CAUGHT_SPIT)
+        let gape = 0.947*pulse(0.0,0.27,0.38,0.49,t)+0.42*spit
+        predator(mut stream,s,x,y,k,look,1.3,roll,
+            Mouth { gape, spread: 0.5*smooth(0.89,1.26,t)-0.89*spit, sneer: 0.0 })
+        blood_spit(mut stream,s,w,t,CAUGHT_SPIT)
+        hero(mut stream,s,w*0.421,s[Y],size_dax(w)*(1.0-snap),1.31,0.51,-snap,1.0)
+        puff(mut stream,w*0.421,s[Y],t-0.36,276.0,65)
+    } else {
+        friendship(mut stream,s,w,lip)
+    }
+}

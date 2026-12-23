@@ -1,0 +1,6 @@
+*.blood text eol=lf
+*.pcm binary
+*.font binary
+*.png binary
+*.wasm binary linguist-generated=true
+"Finding Dax.html" text eol=lf linguist-generated=true

@@ -1,0 +1,138 @@
+namespace finding_dax
+
+pub struct Engine {
+    maps: Maps
+    models: Vec<Model>
+    reef: Vec<ReefTile>
+    stream: Vec<f32>
+    queue: Queue
+    frame: Vec<Pixel>
+    page: Canvas
+}
+pub fn floats(n: u64) -> Vec<f32> {
+    let a=Vec.with_capacity<f32>(n)
+    for i in 0..n { a.push(0.0) }
+    a
+}
+
+pub fn Engine.from_maps(move maps: Maps, w: u64, h: u64) -> Engine {
+    let models: Vec<Model>=[]
+    for i in 0u32..AIR { models.push(Model.build(i,0.0,0.0,0.0)) }
+    let reef=reef_tiles(maps,models)
+    let sea=Sea {w,h,time:0.0,red:0.0,pan:0.0}
+    let output=Vec.with_capacity<u32>(w*h)
+    for j in 0..w*h { output.push(0) }
+    Engine {maps:move maps,models:move models,reef:move reef,stream:floats(SLOTS.to_u64()*(1+COPIES.to_u64()*STRIDE)),
+        queue:Queue.new(sea), frame:pixels(Sea { h:ROWS,..sea }), page:Canvas { width:w, height:h, scale:h.to_f32()/1000.0, buf:move output }}
+}
+
+priv fn vector_at(f: [f32], k: u64) -> simd<f32,4> { v3(f[k],f[k+1],f[k+2]) }
+priv fn collect(mut q: Queue, models: Vec<Model>, f: [f32], shake: f32) {
+    let dx=(q.sea.time*152.0).sin()*shake
+    let dy=(q.sea.time*121.0).cos()*shake*0.55
+    for id in 0u32..SLOTS {
+        for j in 0..f[id.to_u64()].to_u64() {
+            let k=SLOTS.to_u64()+(id.to_u64()*COPIES.to_u64()+j)*STRIDE
+            let cue=v4(f[k+12],f[k+13],f[k+14],f[k+15])
+            let pose=Xf {x:vector_at(f,k),y:vector_at(f,k+3),z:vector_at(f,k+6),t:vector_at(f,k+9)+v3(dx,dy,0.0)}
+            if id>=AIR || (id>=REEF && id<FISH) {
+                q.sprites.push(Sprite { id,pose,cue })
+            } else if id==TAIL || id==UPPER || id==LOWER {
+                q.add(Model.build(id,vx(cue),vy(cue),vw(cue)),pose,cue)
+            } else {
+                if id==FISH && (vx(pose.t)< -28.0 || vx(pose.t)>WORLD+28.0) { continue }
+                q.add(models[id.to_u64()],pose,cue)
+            }
+        }
+    }
+}
+priv fn shade_band(q: Queue, maps: Maps, tiles: Vec<ReefTile>, water: Water, i: u64, mut part: [Pixel]) {
+    let s=q.sea
+    for j in 0..part.len()/s.w {
+        let y=i*ROWS+j
+        let v=(y%2).to_f32()*0.5
+        for x in 0..s.w {
+            let k=(j/2)*water.cols+x/2
+            let u=(x%2).to_f32()*0.5
+            let a=mix3(water.data[k],water.data[k+1],u)
+            let b=mix3(water.data[k+water.cols],water.data[k+water.cols+1],u)
+            let grain=(maps.noise[(y%256)*257+x%256]-0.5)*0.019
+            part[j*s.w+x]=Pixel { depth:-3000.0,color:rgb8(mix3(a,b,v)+g3(grain)) }
+        }
+    }
+    layer_band(q,maps,tiles,i,mut part,true)
+    paint_band(q,maps,i,mut part)
+    layer_band(q,maps,tiles,i,mut part,false)
+}
+
+pub fn Engine.project(mut e: Engine, s: [f32], lip: f32) {
+    let sea=Sea {time:s[CLOCK],red:s[RED],pan:s[TRAVEL]*0.044,w:e.queue.sea.w,h:e.queue.sea.h}
+    e.queue.reset(sea)
+    stage(s,mut e.stream.items.view_of_mut(),WORLD,lip)
+    collect(mut e.queue,e.models,e.stream,12.0*s[SHOCK])
+}
+
+/// Interleave horizontal strips to balance work on the shark, which
+/// occupies mostly the centre of the screen. Each instance owns a single
+/// depth strip. Only the final colour buffer needs room for the entire HUD.
+pub fn Engine.paint(mut e: Engine, mut water: Water, s: [f32], lip: f32, lane: u64, workers: u64) {
+    e.queue.lane=lane
+    e.queue.workers=workers
+    e.project(s,lip)
+    let sea=e.queue.sea
+    let banks=horizon(e.maps,sea)
+    let i=lane
+    while i<e.queue.strips.len() {
+        let top=i*ROWS
+        let rows=umin(ROWS,sea.h-top)
+        water.band(e.maps,sea,banks,top,rows)
+        shade_band(e.queue,e.maps,e.reef,water,i,mut e.frame.items.slice_mut(0,rows*sea.w))
+        let start=top*sea.w
+        finish_strip(e.frame,sea.w,rows,mut e.page.buf.items.slice_mut(start,start+rows*sea.w))
+        i+=workers
+    }
+}
+
+/// Pack this worker's rows in place, converting the renderer's ARGB to
+/// RGBA bytes. The destination never overtakes the next unread pixel.
+pub fn Canvas.pack(mut page: Canvas, lane: u64, workers: u64) -> u64 {
+    let i=lane
+    let at=0u64
+    while i*ROWS<page.height {
+        let start=i*ROWS*page.width
+        let end=umin(start+ROWS*page.width,page.buf.len())
+        for j in start..end {
+            let v=page.buf[j]
+            page.buf[at]=(v&0xff00ff00)|((v&255)<<16)|((v>>16)&255)
+            at+=1
+        }
+        i+=workers
+    }
+    at
+}
+
+/// Smooth the staircase where a silhouette crosses the pixel grid. Weight
+/// corners more than straight segments. Gradients, scales and printed ink
+/// on a continuous surface are untouched. Text is rasterized afterwards.
+priv fn finish_strip(src: [Pixel], w: u64, h: u64, mut output: [u32]) {
+    for y in 0..h {
+        let row=y*w
+        for x in 0..w {
+            let i=row+x
+            let p=src[i]
+            let before=if y==0 { i } else { i-w }
+            let after=if y+1==h { i } else { i+w }
+            let a=src[if x>0 {i-1} else {i}]
+            let b=src[if x+1<w {i+1} else {i}]
+            let c=src[before]
+            let d=src[after]
+            let cut=18.0f32
+            let horizontal=fabs(a.depth-p.depth)>cut || fabs(b.depth-p.depth)>cut
+            let vertical=fabs(c.depth-p.depth)>cut || fabs(d.depth-p.depth)>cut
+            if !horizontal && !vertical { output[i]=p.color; continue }
+            let k=if horizontal && vertical {0.58f32} else {0.32f32}
+            let around=tint(a.color&0xffffff)+tint(b.color&0xffffff)+tint(c.color&0xffffff)+tint(d.color&0xffffff)
+            output[i]=rgb8(mix3(tint(p.color&0xffffff),around*sp(0.25),k))
+        }
+    }
+}

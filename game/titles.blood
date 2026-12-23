@@ -1,0 +1,27 @@
+namespace finding_dax
+
+/// Timing of title transitions, speech captions, and the heads-up display.
+pub const DAX_ALPHA: u64 = 24
+pub const DAX_SCALE: u64 = 25
+pub const BLOOD_ALPHA: u64 = 26
+pub const BLOOD_SCALE: u64 = 27
+pub const FRIENDS: u64 = 28
+pub const HINT: u64 = 29
+pub const READY: u64 = 30
+pub const WIN: u64 = 31
+
+pub fn titles(mut s: [f32]) {
+    let t = s[AGE]
+    let phase = s[MODE]
+    s[DAX_ALPHA] = if phase==HOME { 1.0 } else if phase==INTRO { smooth(3.31,2.66,t) } else { 0.0 }
+    s[DAX_SCALE] = if phase==INTRO { 1.0+0.085*(PI*sat(t/1.5)).sin() } else { 1.0 }
+    s[BLOOD_ALPHA] = if phase==INTRO { pulse(3.35,3.67,6.29,7.07,t) } else { 0.0 }
+    s[BLOOD_SCALE] = if t<IMPACT { 0.0 } else { 1.0+0.29*smooth(IMPACT+0.25,IMPACT,t) }
+    s[HINT] = if phase==RUN { smooth(2.91,2.29,t) } else { 0.0 }
+    s[READY] = 1.0-s[KICK]/COOLDOWN
+    s[WIN] = if phase==FINALE { pulse(0.0,0.25,1.16,1.57,t) } else { 0.0 }
+    s[FRIENDS] = 0.0
+    if phase==FINALE && t>=DIALOGUE && t<4.8 {
+        s[FRIENDS] = if t<DIALOGUE+1.02 { 1.0 } else { 2.0 }
+    }
+}

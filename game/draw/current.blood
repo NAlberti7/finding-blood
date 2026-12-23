@@ -1,0 +1,124 @@
+namespace finding_dax
+
+/// A cross section of the spray. Two noise octaves disturb a particle's
+/// dye boundary, while the fast core and the falling droplets catch light.
+priv fn crimson(m: Maps, u: f32, v: f32, cue: simd<f32,4>) -> simd<f32,4> {
+    let age=vx(cue)
+    let seed=vy(cue)
+    if vz(cue)<0.5 {
+        let x=u*2.2+seed*194.0-0.52*age
+        let y=v*2.2+seed*194.0+0.88*age
+        let a=sample_noise(m,x,y)-0.5
+        let b=sample_noise(m,x+31.7,y+31.7)-0.5
+        let q=x+a*(0.86+age)+0.21*sample_noise(m,x*3.2,y*3.2)
+        let r=y+b*(0.86+age)+0.21*sample_noise(m,x*3.2-8.9,y*3.2-8.9)
+        let dye=0.60*sample_noise(m,q*1.38,r*1.38)+0.28*sample_noise(m,q*3.7,r*3.7)+0.12*sample_noise(m,q*8.39,r*8.39)
+        let density=0.8-(sq(u+0.27*a)+sq(v+0.27*b)).sqrt()+0.93*(dye-0.5)
+        let alpha=smooth(1.0,0.71,(u*u+v*v).sqrt())*smooth(-0.16,0.44,density)*(0.46+0.41*dye)
+        let color=mix3(v3(0.94,0.025,0.068),v3(0.37,0.002,0.058),smooth(0.04,0.86,density))
+        return rgba(color+v3(0.17*gauss(density-0.16,0.094),0.0,0.0),alpha*vw(cue))
+    }
+    let drop=vz(cue)>1.5
+    let flow=sample_noise(m,u*3.7+seed*145.0-age*5.0,v*1.26+seed*145.0-age*5.0)
+    let y=if drop { v/(0.68+0.28*u) } else { (v+(flow-0.5)*0.29)/(0.70+0.18*flow) }
+    let r=(u*u+y*y).sqrt()+(if drop {0.0} else {(flow-0.5)*0.18})
+    let color=mix3(v3(0.43,0.0,0.034),v3(1.0,0.018,0.037),sat(0.49+y*0.47+0.21*flow))
+    let shine=gauss(y-0.49,0.155)*gauss(u-0.27,0.275)*(if drop {0.96} else {0.16})
+    rgba(color+v3(1.0,0.64,0.52)*sp(shine),vw(cue)*smooth(0.97,0.79,r))
+}
+
+priv fn sprite_color(m: Maps, id: u32, u: f32, v: f32, cue: simd<f32,4>, red: f32) -> simd<f32,4> {
+    let rr=u*u+v*v
+    if id==SPRAY { return crimson(m,u,v,cue) }
+    if rr>=1.0 { return sp(0.0) }
+    if id==FLECK {
+        let col=mix3(v3(0.73,1.0,1.0),v3(1.0,0.37,0.147),red)
+        if vx(cue)>0.0 { col=if vx(cue)>1.0 {v3(1.0,0.12,0.042)} else {v3(1.0,0.65,0.08)} }
+        let alpha=if vx(cue)==1.0 {0.48*sq(sq(1.0-rr))} else {std.f32.pow(1.0-rr,1.6)}
+        return rgba(col,alpha*vw(cue))
+    }
+    let r=rr.sqrt()
+    let rim=gauss(r-0.85,0.074)
+    let edge=smooth(0.66,1.0,r)
+    let light=mix3(v3(0.39,0.88,1.0),v3(1.0,0.50,0.38),red)
+    if vy(cue)>0.5 { light=v3(1.0,0.36,0.53) }
+    let glint=smooth(0.04,0.024,sq(u+0.4)+sq((v-0.52)*1.17))+smooth(0.012,0.004,sq(u+0.072)+sq(v-0.67))
+    let dir=fmax(0.0,-0.65*u+0.9*v)
+    let shine=smooth(0.176,0.01,fabs(r-0.76))*dir*dir*dir*3.2
+    let alpha=sat(0.052+0.69*edge+glint+shine+0.225*rim)*vw(cue)*smooth(1.0,0.92,r)
+    let c=mix3(light,g3(1.0),sat(0.18*rim+glint+shine+edge*0.5))
+    rgba(c*sp(0.64+0.38*v+0.52*rim+glint+shine+0.48*gauss(v+0.68,0.13)),alpha)
+}
+
+@inline(always)
+pub fn clip_int(x: f32, size: u64) -> u64 { umin(size,fmax(0.0,x).to_u64()) }
+
+pub fn layer_band(q: Queue, maps: Maps, reef: Vec<ReefTile>, strip: u64, mut dst: [Pixel], scenery: bool) {
+    let s=q.sea
+    let scale=s.h.to_f32()*0.001
+    let y0=strip*ROWS
+    let rows=dst.len()/s.w
+    for sprite in q.sprites {
+        let a=sprite.pose
+        let id=sprite.id
+        if (id<AIR)!=scenery { continue }
+        let cx=vx(a.t)*scale-0.5
+        let cy=s.h.to_f32()-vy(a.t)*scale-0.5-y0.to_f32()
+        let z=vz(a.t)
+        if scenery {
+            let size=dot(a.x,a.x).sqrt()*scale/1.42
+            let upper=clip_int(cy-430.0*size,rows)
+            let lower=clip_int(cy+570.0*size+1.0,rows)
+            if upper>=lower { continue }
+            let variant=id-REEF+(if vx(a.x)<0.0 {3} else {0})
+            let tile=reef[variant.to_u64()]
+            let step=TILE.to_f32()*0.001/size
+            let shadow=mix3(g3(1.0),v3(1.06,0.61,0.69),s.red)
+            for y in upper..lower {
+                let v=(y.to_f32()-cy)*step+0.43*TILE.to_f32()
+                let xmid=cx+size*7.3*(s.time*1.7+cy*0.031+v*0.023).sin()*smooth(228.0,70.0,v)
+                let left=clip_int(xmid-500.0*size,s.w)
+                let right=clip_int(xmid+500.0*size,s.w)
+                let mist_col=mist(1.0-(y0+y).to_f32()/s.h.to_f32(),s.red)
+                let line=clip_int(v,TILE-1)*TILE
+                for x in left..right {
+                    let ix=y*s.w+x
+                    let u=(x.to_f32()-xmid)*step+0.5*TILE.to_f32()
+                    let cell=tile.pixels[line+clip_int(u,TILE-1)]
+                    if cell.color==0 { continue }
+                    let depth=z+cell.depth*size/scale
+                    if depth<dst[ix].depth { continue }
+                    let color=tint(cell.color&0xffffff)*shadow
+                    dst[ix]=Pixel {color:rgb8(mix3(color,mist_col,vz(sprite.cue))),depth}
+                }
+            }
+            continue
+        }
+        let xx=vx(a.x)*scale
+        let xy=vy(a.x)*scale
+        let yx=vx(a.y)*scale
+        let yy=vy(a.y)*scale
+        if id==AIR {
+            xx*=1.0+0.065*(vx(sprite.cue)*6.0+vy(a.t)).sin()
+            yy*=0.945
+        }
+        let ry=fabs(xy)+fabs(yy)
+        if cy+ry<0.0 || cy-ry>=rows.to_f32() { continue }
+        let rx=fabs(xx)+fabs(yx)
+        let inv=xx*yy-xy*yx
+        if fabs(inv)<0.001 { continue }
+        for y in clip_int(cy-ry,rows)..clip_int(cy+ry+1.0,rows) {
+            for x in clip_int(cx-rx,s.w)..clip_int(cx+rx+1.0,s.w) {
+                let ix=y*s.w+x
+                if dst[ix].depth>=z { continue }
+                let dx=x.to_f32()-cx
+                let dy=cy-y.to_f32()
+                let u=(dx*yy-dy*yx)/inv
+                let v=(dy*xx-dx*xy)/inv
+                if fabs(u)>1.0 || fabs(v)>1.0 { continue }
+                let c=sprite_color(maps,id,u,v,sprite.cue,s.red)
+                dst[ix].color=composite(dst[ix].color,c)
+            }
+        }
+    }
+}

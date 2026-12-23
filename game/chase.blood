@@ -1,0 +1,219 @@
+namespace finding_dax
+
+// State shared by simulation, animation, sound and rendering. World Y is up, measured in thousandths
+// of the viewport height. The chase is measured in seconds of travel.
+pub const MODE: u64 = 0
+pub const AGE: u64 = 1
+pub const CLOCK: u64 = 2
+pub const Y: u64 = 3
+pub const DY: u64 = 4
+pub const HUNTER: u64 = 5
+pub const LIVES: u64 = 6
+pub const SCORE: u64 = 7
+pub const SHIELD: u64 = 8
+pub const KICK: u64 = 9
+pub const RED: u64 = 10
+pub const TRAVEL: u64 = 11
+pub const BEAT: u64 = 12
+pub const BITE: u64 = 13
+pub const LOCK: u64 = 14
+pub const AIM: u64 = 15
+pub const GLINT: u64 = 16
+pub const SHOCK: u64 = 17
+pub const SURGE: u64 = 18
+pub const PROGRESS: u64 = 21
+pub const FX: u64 = 23
+pub const GEMS: u64 = 32
+
+pub const HOME: f32 = 0.0
+pub const INTRO: f32 = 1.0
+pub const RUN: f32 = 2.0
+pub const CAUGHT: f32 = 3.0
+pub const FINALE: f32 = 4.0
+pub const END: f32 = 5.0
+pub const LENGTH: f32 = 36.0
+pub const COOLDOWN: f32 = 2.35
+pub const IMPACT: f32 = 4.77
+pub const DIALOGUE: f32 = 1.66
+pub const SPIT: f32 = 8.97
+pub const CAUGHT_SPIT: f32 = 0.568
+
+// The gaps make a slalom. A missing pair of gates leaves time to dodge
+// a bite. Coordinates are shared by the collision and staging passes.
+const COURSE: [(f32,f32); 17] = [
+    (0.0f32,500.0f32),(3.3,697.0),(5.2,365.0),(7.0,650.0),
+    (11.0,303.0),(12.9,621.0),(14.8,416.0),(16.7,720.0),
+    (20.9,315.0),(22.6,650.0),(24.3,340.0),(25.98,590.0),
+    (27.58,277.0),(31.0,710.0),(32.50,480.0),(34.15,272.0),(36.0,500.0)
+]
+pub fn route(t: f32) -> f32 {
+    for i in 1..COURSE.len() {
+        let (at,h) = COURSE[i]
+        let (prev,p) = COURSE[i-1]
+        if t<=at { return mix(p,h,smooth(prev,at,t)) }
+    }
+    500.0
+}
+
+pub fn size_dax(w: f32) -> f32 { fmin(68.0,w*0.062) }
+pub fn size_shark(w: f32) -> f32 { fmin(151.0,w*0.137) }
+pub fn runner_x(s: [f32], w: f32) -> f32 { w*(0.421+0.072*s[SURGE]-0.043*s[SHOCK]) }
+pub fn gate_x(w: f32, dt: f32) -> f32 { w*(0.409+dt*0.278) }
+pub fn gem_y(i: u64) -> f32 { route(0.5*i.to_f32())+13.0*(i.to_f32()*1.58).sin() }
+
+pub fn hazard(i: u64, row: u32, w: f32, t: f32) -> (f32,f32,f32,u32) {
+    let (at,gap) = COURSE[i]
+    let side = if row<3 { -1.0f32 } else { 1.0f32 }
+    let j = (row%3).to_f32()
+    let jelly = (i==2 || i==5 || i==8 || i==11 || i==14) && row%3==0
+    let r = if jelly { 87.0f32 } else { 84.0f32 }
+    let wave = if jelly { 29.0*(t*3.5).sin() } else { 0.0 }
+    let y = gap+side*(r+160.0-i.to_f32()*2.9+j*147.0)+wave
+    let x = gate_x(w,at-t)+j*15.0*side
+    (x,y,r,if jelly { NETTLE } else { URCHIN })
+}
+pub fn gate_count() -> u64 { COURSE.len()-1 }
+
+/// A horizontal sweep through the hard centre of a hazard. Soft tips,
+/// trailing tentacles, dorsal and tail fins are deliberately forgiving.
+priv fn contacts(mut s: [f32], w: f32) {
+    let scale = size_dax(w)
+    let x = runner_x(s,w)-scale*0.43
+    let t = s[AGE]
+    let dx = scale*0.62
+    let dy = scale*0.411
+    for i in 1..gate_count() {
+        let at = COURSE[i].0
+        if fabs(at-t)>1.48 { continue }
+        for row in 0u32..6 {
+            let (ox,oy,r,kind) = hazard(i,row,w,t)
+            let h = if kind==NETTLE { 1.0f32 } else { 0.757f32 }
+            let adj = if kind==NETTLE { 10.0f32 } else { 0.0f32 }
+            if sq((ox-x)/(r*0.748+dx))+sq((oy-s[Y]-adj)/(r*h+dy))<1.0 {
+                hurt(mut s)
+            }
+        }
+    }
+    for i in 2u64..71 {
+        if s[GEMS+i]>0.0 { continue }
+        let ox = gate_x(w,i.to_f32()*0.5-t)
+        if fabs(ox-x)<scale+24.0 && fabs(gem_y(i)-s[Y])<dy+39.0 {
+            s[GEMS+i]=1.0
+            s[SCORE]+=1.0
+            s[GLINT]=1.0
+            emit(mut s,1)
+            if s[LIVES]<3.0 && s[SCORE].to_u32()%12==0 {
+                s[LIVES]+=1.0
+                emit(mut s,2)
+            }
+        }
+    }
+}
+priv fn emit(mut s: [f32], bit: u32) {
+    s[FX]=(s[FX].to_u32() | (1u32<<bit)).to_f32()
+}
+
+priv fn hurt(mut s: [f32]) {
+    if s[SHIELD]>0.0 || s[KICK]>COOLDOWN-0.51 { return }
+    s[LIVES]-=1.0
+    s[SHIELD]=1.7
+    s[SHOCK]=1.0
+    emit(mut s,3)
+}
+
+pub fn start(mut s: [f32], skip: u32) {
+    let clock = s[CLOCK]
+    let beat = s[BEAT]
+    for i in 0..s.len() { s[i]=0.0 }
+    s[CLOCK]=clock
+    s[BEAT]=beat
+    s[MODE]=if skip==2 { HOME } else if skip==1 { RUN } else { INTRO }
+    s[Y]=500.0
+    s[HUNTER]=500.0
+    s[LIVES]=3.0
+    s[RED]=if skip==1 { 1.0 } else { 0.0 }
+    titles(mut s)
+}
+
+// Three feints. The shark stops following the player as soon as the
+// warning appears, giving the player a fixed height to escape from.
+priv fn pursue(mut s: [f32], dt: f32) {
+    let t = s[AGE]
+    let old = s[AIM]
+    s[AIM]=0.0
+    s[BITE]=0.0
+    for at in [9.0f32,18.78f32,29.27f32] {
+        let n = t-at
+        if n>= -1.03 && n<0.68 {
+            if n<0.0 {
+                if old==0.0 { s[LOCK]=s[Y]; emit(mut s,4) }
+                s[AIM]=n+1.04
+            }
+            s[BITE]=pulse(-0.22,0.0,0.124,0.67,n)
+            s[HUNTER]=mix(s[HUNTER],s[LOCK],sat(dt*9.0))
+            if n>=0.0 && n<dt { emit(mut s,5) }
+            if n>= -0.027 && n<0.122 && fabs(s[Y]-s[LOCK])<95.0 { hurt(mut s) }
+            return
+        }
+    }
+    s[HUNTER]=mix(s[HUNTER],s[Y],sat(dt*3.2))
+}
+
+priv fn step(mut s: [f32], dt: f32, w: f32, axis: f32, target: f32, dash: u32) {
+    let prev = s[AGE]
+    s[AGE]+=dt
+    s[CLOCK]+=dt
+    let t = s[AGE]
+    let mode = s[MODE]
+    s[BEAT]+=dt*(if mode==RUN { 2.4+0.00084*fabs(s[DY])+s[SURGE] } else { 0.91 })
+    s[SHOCK]=fmax(0.0,s[SHOCK]-dt*2.3)
+    s[GLINT]=fmax(0.0,s[GLINT]-dt*3.17)
+    if mode==INTRO {
+        if prev<0.14 && t>=0.14 { emit(mut s,10) }
+        if prev<3.35 && t>=3.35 { emit(mut s,11) }
+        if prev<IMPACT && t>=IMPACT { s[SHOCK]=1.0; emit(mut s,6) }
+        s[RED]=smooth(IMPACT-0.043,IMPACT+0.221,t)
+        if t>=7.32 { s[MODE]=RUN; s[AGE]=0.0 }
+    } else if mode==RUN {
+        s[TRAVEL]+=dt
+        s[PROGRESS]=sat(t/LENGTH)
+        s[KICK]=fmax(0.0,s[KICK]-dt)
+        if dash>0 && s[KICK]==0.0 { s[KICK]=COOLDOWN; emit(mut s,0) }
+        s[SURGE]=pulse(0.0,0.106,0.32,0.73,COOLDOWN-s[KICK])
+        s[SHIELD]=fmax(0.0,s[SHIELD]-dt)
+        let wish = if target>=0.0 { clamp((target-s[Y])*11.1,-805.0,805.0) } else { axis*705.0 }
+        s[DY]=mix(s[DY],wish,sat(dt*14.2))
+        s[Y]=clamp(s[Y]+s[DY]*dt,95.0,903.0)
+        pursue(mut s,dt)
+        contacts(mut s,w)
+        if s[LIVES]<=0.0 {
+            s[MODE]=CAUGHT
+            s[AGE]=0.0
+            emit(mut s,5)
+        } else if t>=LENGTH {
+            s[MODE]=FINALE
+            s[AGE]=0.0
+            s[SHIELD]=0.0
+            emit(mut s,2)
+        }
+    } else if mode==CAUGHT {
+        if prev<CAUGHT_SPIT && t>=CAUGHT_SPIT { emit(mut s,9) }
+    } else if mode==FINALE {
+        s[RED]=smooth(2.57,0.31,t)
+        if prev<DIALOGUE && t>=DIALOGUE { emit(mut s,12) }
+        if prev<5.34 && t>=5.34 { emit(mut s,7) }
+        if prev<8.78 && t>=8.78 { emit(mut s,5); s[SHOCK]=0.94 }
+        if prev<SPIT && t>=SPIT { emit(mut s,9) }
+        if prev<9.89 && t>=9.89 { emit(mut s,8) }
+        if t>=11.74 { s[MODE]=END; s[AGE]=0.0 }
+    }
+}
+
+/// Substep long display frames so fast changes and narrow pickups cannot
+/// tunnel through each other. Events latch for the entire display frame.
+pub fn tick(mut s: [f32], dt: f32, w: f32, axis: f32, target: f32, dash: u32) {
+    s[FX]=0.0
+    let n = 1u32+(dt*120.0).to_u32()
+    for j in 0..n { step(mut s,dt/n.to_f32(),w,axis,target,if j==0 { dash } else { 0 }) }
+    titles(mut s)
+}

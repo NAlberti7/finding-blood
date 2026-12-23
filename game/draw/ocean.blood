@@ -1,0 +1,170 @@
+namespace finding_dax
+
+/// Noise, mask print, and the moving light field are sampled on the CPU.
+/// The extra row and column let the last bilinear tap wrap without a seam.
+pub struct Maps {
+    noise: Vec<f32>
+    photo: image.Image
+}
+pub fn water_noise() -> Vec<f32> {
+    let field = Vec.with_capacity<f32>(257*257)
+    for j in 0u32..257 {
+        for i in 0u32..257 { field.push(dice((j%256)*256+i%256)) }
+    }
+    field
+}
+pub fn Maps.decode(data: [u8]) -> Maps fails { image.Error } {
+    let photo=image.decode(data,image.Caps {})?
+    Maps { noise: water_noise(), photo: move photo }
+}
+
+@inline(always)
+pub fn sample_noise(m: Maps, x: f32, y: f32) -> f32 {
+    let i = std.f32.floor(x)
+    let j = std.f32.floor(y)
+    let k = ((i.to_i32().to_u32()&255)+(j.to_i32().to_u32()&255)*257).to_u64()
+    mix(mix(m.noise[k],m.noise[k+1],x-i),mix(m.noise[k+257],m.noise[k+258],x-i),y-j)
+}
+
+priv fn swell(m: Maps, x: f32, y: f32) -> f32 {
+    let a = 1.68*x-1.26*y
+    let b = 1.26*x+1.68*y
+    let c = 1.68*a-1.26*b
+    let d = 1.26*a+1.68*b
+    0.54*sample_noise(m,x,y)+0.263*sample_noise(m,a,b)+0.135*sample_noise(m,c,d)
+        +0.062*sample_noise(m,1.68*c-1.26*d,1.26*c+1.68*d)
+}
+
+priv fn shaft(m: Maps, f: f32, t: f32) -> f32 {
+    let r = 0.47*sample_noise(m,f*24.0,t)+0.29*sample_noise(m,f*59.0,-1.3*t)
+        +0.17*sample_noise(m,f*115.0,t)+0.07*sample_noise(m,f*295.0,t)
+    r*r*r
+}
+
+@derive(Copy)
+pub struct Sea {
+    time: f32
+    pan: f32
+    red: f32
+    w: u64
+    h: u64
+}
+pub const ASPECT: f32 = 1.77777778
+pub const WORLD: f32 = 1777.77778
+
+/// Project the silhouettes of the four distant ledges once per column.
+priv fn ledges(m: Maps, pan: f32, x: f32) -> simd<f32,4> {
+    let heights = [0.0f32;4]
+    for i in 0u64..4 {
+        let a = i.to_f32()
+        let f = x*(2.4+a*0.67)+pan*(1.5+a*0.74)+a*39.0
+        heights[i]=0.073+0.63*(1.0-a*0.21)*std.f32.pow(swell(m,f,14.55),1.44)
+            +0.28*smooth(0.17,0.65,fabs(x/ASPECT))+0.086*sample_noise(m,8.2*f,5.0)+0.045*sample_noise(m,f*30.0,5.0)
+    }
+    v4(heights[0],heights[1],heights[2],heights[3])
+}
+
+pub fn ocean(m: Maps, sea: Sea, x: f32, h: f32, banks: simd<f32,4>) -> simd<f32,4> {
+    let t=sea.time
+    let pan=sea.pan
+    let y=1.0-h
+    let dist=(sq(x*0.75)+sq(h*1.36)).sqrt()
+    let sun=(-3.24*dist).exp()
+    let v=sat(1.22*dist)
+    let haze=swell(m,x*5.0+pan,h*7.0+t*0.034)
+    let col=mix3(v3(0.02,0.68,0.90),v3(0.002,0.09,0.34),std.f32.pow(v,1.26))
+    col+=v3(0.0,0.165,0.15)*sp(haze-0.47)+v3(0.0,0.16,0.18)*sp((-fabs(h-0.54)*5.0).exp())+v3(0.56,0.66,0.50)*sp(sun)
+    let tx=t*0.088
+    let ty=-t*0.061
+    if h<0.47 {
+        let q=x/(0.205+h)+pan
+        let r=1.67/(0.205+h)
+        let bx=swell(m,q*1.57+tx,r*1.57+ty)
+        let by=swell(m,q*1.06-tx,r*1.06-ty)
+        let chop=swell(m,q*3.1+2.83*bx+tx,r*3.1+2.83*by+ty)
+        let film=1.0-smooth(0.0,0.36+0.21*(by-0.5),h)
+        let white=smooth(0.56,0.79,chop)
+        let glow=smooth(0.504,0.78,chop+0.35*sun)
+        let wave=v3(0.016,0.55,0.79)+v3(0.184,0.39,0.27)*sp(chop)
+            +v3(0.8,0.68,0.46)*sp(white)+v3(0.7,0.6,0.52)*sp(glow)
+        col=mix3(col,wave,film*0.86)+g3(film*(sun-0.42)*0.31)
+    }
+    let a=(x+0.062)/(0.22+h)
+    let rays=shaft(m,a*0.62+pan*0.22+(h*7.0+t).sin()*0.006,t*0.29)
+        +shaft(m,(x-0.176)/(0.47+h)*0.33,-t*0.19)*0.62
+    col+=v3(0.42,0.69,0.63)*sp((rays-0.106)*(1.25-v*0.6)*(0.25+1.8*sun))
+    col+=v3(0.10,0.32,0.30)*sp(rays*(haze+0.14))
+    let ridges=std.simd.f32x4.to_array(banks)
+    for i in 0u64..4 {
+        let k=i.to_f32()
+        let ridge=smooth(ridges[i]+0.015,ridges[i]-0.04,y)
+        let far=mix3(v3(0.006,0.315,0.55),v3(0.005,0.048,0.217),k*0.29)
+        col=mix3(col,far+v3(0.02,0.12,0.14)*sp(haze),ridge*(0.26+0.157*k))
+    }
+    if y<0.33 && fabs(x)<0.86 {
+        let sand=smooth(0.272+0.058*haze,0.087,y)*smooth(0.48,0.12,fabs(x/ASPECT))
+        let d=2.7/fmax(0.046,0.34-y)
+        let wave=swell(m,(x+pan*1.8)*d+haze*0.58-tx,d+haze*0.58-ty)
+        let pools=sq(sq(sat(1.0-fabs(wave-0.531)*5.3)))
+        col=mix3(col,v3(0.026,0.238,0.439)+v3(0.127,0.35,0.355)*sp(wave+0.48*pools),sand)
+    }
+    if sea.red>0.0 {
+        let l=fmax(0.0,dot(col,v3(0.26,0.56,0.18)))
+        let red=v3(0.026,0.004,0.061)+v3(0.70,0.019,0.078)*sp(l*l.sqrt())
+            +v3(0.22,0.075,0.026)*sp(sun)+v3(0.29,0.008,0.02)*sp(haze-0.42)
+        col=mix3(col,red,sea.red)
+    }
+    col*sp(1.03-0.82*(sq(x/ASPECT)+sq(h-0.5)))
+}
+
+pub struct Water {
+    data: Vec<simd<f32,4>>
+    cols: u64
+}
+pub fn Water.new(sea: Sea) -> Water {
+    let cols=sea.w/2+1
+    let n=cols*(sea.h/2+1)
+    let data=Vec.with_capacity<simd<f32,4>>(n)
+    for i in 0..n { data.push(sp(0.0)) }
+    Water { data:move data, cols }
+}
+pub fn horizon(m: Maps, sea: Sea) -> Vec<simd<f32,4>> {
+    let w=sea.w/2+1
+    let banks=Vec.with_capacity<simd<f32,4>>(w)
+    for x in 0..w { banks.push(ledges(m,sea.pan,(x.to_f32()*2.0/sea.w.to_f32()-0.5)*ASPECT)) }
+    banks
+}
+pub fn light_row(m: Maps, sea: Sea, banks: [simd<f32,4>], j: u64, mut row: [simd<f32,4>]) {
+    let y=j.to_f32()*2.0/sea.h.to_f32()
+    for i in 0..row.len() {
+        let x=(i.to_f32()*2.0/sea.w.to_f32()-0.5)*ASPECT
+        row[i]=ocean(m,sea,x,y,banks[i])
+    }
+}
+/// The surface has fine ripples. Below it the continuous light field
+/// changes more slowly. Sample there on a coarser grid and reconstruct
+/// intermediate rows before compositing the full-resolution geometry.
+pub fn Water.band(mut water: Water, m: Maps, sea: Sea, banks: [simd<f32,4>], top: u64, rows: u64) {
+    let cols=water.cols
+    if sea.h<1000 || cols%2==0 || top*4<sea.h || rows%4!=0 {
+        for j in 0..rows/2+1 {
+            light_row(m,sea,banks,top/2+j,mut water.data.items.slice_mut(cols*j,cols*(j+1)))
+        }
+        return
+    }
+    for j in 0..rows/4+1 {
+        let at=2*j*cols
+        let y=(top+4*j).to_f32()/sea.h.to_f32()
+        for i in 0..(cols+1)/2 {
+            let x=(i.to_f32()*4.0/sea.w.to_f32()-0.5)*ASPECT
+            let col=ocean(m,sea,x,y,banks[i*2])
+            water.data[at+i*2]=col
+            if i>0 { water.data[at+i*2-1]=mix3(water.data[at+i*2-2],col,0.5) }
+        }
+        if j>0 {
+            for i in 0..cols {
+                water.data[at-cols+i]=mix3(water.data[at-2*cols+i],water.data[at+i],0.5)
+            }
+        }
+    }
+}

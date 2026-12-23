@@ -1,0 +1,90 @@
+namespace finding_dax
+
+pub const RATE: u32 = 44100
+pub const WATER_AUDIO: u32 = 9
+pub const CHASE_AUDIO: u32 = 10
+pub const VOICE_AUDIO: u32 = 14
+
+pub struct Bank {
+    clips: Vec<Vec<f32>>
+    levels: Vec<f32>
+}
+/// The three ElevenLabs takes are stored as 44.1 kHz mono PCM. Resampling
+/// once gives the soundtrack and the jaw the same clock in every mode.
+priv fn voice(samples: [u8], speed: f32) -> Vec<f32> {
+    let n=samples.len()/2
+    let size=((n-1).to_f32()/speed).to_u64()
+    let clip=Vec.with_capacity<f32>(size)
+    for i in 0..size {
+        let t=i.to_f32()*speed
+        let k=t.to_u64()*2
+        clip.push(mix(signed16(samples,k),signed16(samples,k+2),fract(t))/32768.0)
+    }
+    clip
+}
+
+pub fn Bank.decode(dax: [u8], blood: [u8], friends: [u8]) -> Bank {
+    let clips: Vec<Vec<f32>>=[]
+    let gains=[0.69f32,0.43,0.94,0.78,0.76,0.89,0.79,0.74,0.93,0.89,0.63,0.88,0.87,0.99,0.97]
+    for id in 0u32..12 { clips.push(instrument(id)) }
+    clips.push(voice(dax,1.0))
+    clips.push(voice(blood,0.79))
+    clips.push(voice(friends,0.93))
+    let levels=envelope(clips[VOICE_AUDIO.to_u64()])
+    for id in 0..clips.len() {
+        for v in mut clips[id] { v=clamp(v*gains[id]*0.83,-1.0,1.0) }
+    }
+    Bank { clips:move clips,levels:move levels }
+}
+
+priv fn Bank.level(b: Bank, i: u64) -> f32 {
+    if i+1>=b.levels.len() { return 0.0 }
+    let prev=if i==0 { 0.0f32 } else { b.levels[i-1] }
+    0.5*b.levels[i]+0.25*(prev+b.levels[i+1])
+}
+pub fn Bank.lip(b: Bank, s: [f32]) -> f32 {
+    if s[MODE]!=FINALE || s[AGE]<DIALOGUE { return 0.0 }
+    let t=(s[AGE]-DIALOGUE)*30.0
+    mix(b.level(t.to_u64()),b.level(t.to_u64()+1),fract(t))
+}
+
+pub fn audio_cues(bits: u32) -> u32 {
+    let mask=bits&511
+    if (bits&512)!=0 { mask|=1<<11 }
+    if (bits&1024)!=0 { mask|=1<<12 }
+    if (bits&2048)!=0 { mask|=1<<13 }
+    if (bits&4096)!=0 { mask|=1<<14 }
+    mask
+}
+
+pub fn begin_sounds(mode: f32) -> u32 {
+    (1u32<<WATER_AUDIO) | (if mode==INTRO { 1u32<<7 } else { 1u32<<CHASE_AUDIO })
+}
+pub fn frame_sounds(old: f32, s: [f32]) -> u32 {
+    let cues=audio_cues(s[FX].to_u32())
+    if old!=RUN && s[MODE]==RUN { cues|=1<<CHASE_AUDIO }
+    cues
+}
+
+pub fn instrument(id: u32) -> Vec<f32> {
+    let lengths=[0.55f32,0.76,3.2,0.61,1.0,0.64,2.56,3.2,1.13,12.0,12.0,0.58]
+    let clip=floats((lengths[id.to_u64()]*RATE.to_f32()).to_u64())
+    synth(mut clip.items.view_of_mut(),id,RATE.to_f32())
+    clip
+}
+
+priv fn envelope(speech: [f32]) -> Vec<f32> {
+    let levels: Vec<f32>=[]
+    let span=RATE.to_u64()/30
+    for j in 0..speech.len()/span+1 {
+        let sum=0.0f32
+        for i in j*span..umin(speech.len(),(j+1)*span) { sum+=sq(speech[i]) }
+        levels.push(sat((sum/span.to_f32()).sqrt()*3.22))
+    }
+    levels
+}
+
+/// Other render workers need the lip sync curve but no audio samples.
+pub fn Bank.silent(friends: [u8]) -> Bank {
+    Bank { clips:[],levels:envelope(voice(friends,0.93)) }
+}

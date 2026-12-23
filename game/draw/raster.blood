@@ -1,0 +1,175 @@
+namespace finding_dax
+
+/// An orthographic software renderer. Sort the triangles into bands before
+/// shading, then assign disjoint parts of the depth and colour buffer to workers.
+pub const ROWS: u64 = 24
+@derive(Copy)
+pub struct Pixel { depth: f32, color: u32 }
+@derive(Copy)
+pub struct Point {
+    screen: simd<f32,4>
+    local: simd<f32,4>
+    normal: simd<f32,4>
+    ink: simd<f32,4>
+}
+@derive(Copy)
+pub struct Face { a: u32, b: u32, c: u32, kind: u32, cue: simd<f32,4> }
+@derive(Copy)
+pub struct Sprite { id: u32, pose: Xf, cue: simd<f32,4> }
+pub struct Queue {
+    points: Vec<Point>
+    strips: Vec<Vec<Face>>
+    sprites: Vec<Sprite>
+    sea: Sea
+    lane: u64 = 0
+    workers: u64 = 1
+}
+pub struct Model { mesh: Mesh, material: Vec<u32> }
+pub struct ReefTile { pixels: Vec<Pixel> }
+
+pub fn Model.build(id: u32, a: f32, b: f32, d: f32) -> Model {
+    let m=shape(id,a,b,d)
+    if id!=DAX && id!=TAIL { m.renormal() }
+    if id==DAX {
+        for p in mut m.rest {
+            let ink=features(p,1.88)
+            p=v3(std.f32.pow(fmax(0.0,vx(ink)),0.464)*1.26,std.f32.pow(fmax(0.0,vy(ink)),0.464)*1.07,std.f32.pow(fmax(0.0,vz(ink)),0.464)*0.94)
+        }
+    }
+    let kinds=Vec.with_capacity<u32>(m.pos.len())
+    for i in 0..m.pos.len() { kinds.push(0) }
+    for t in m.tris {
+        kinds[t.a.to_u64()]=t.mat
+        kinds[t.b.to_u64()]=t.mat
+        kinds[t.c.to_u64()]=t.mat
+    }
+    Model { mesh:move m, material:move kinds }
+}
+pub fn Queue.new(sea: Sea) -> Queue {
+    let strips: Vec<Vec<Face>>=[]
+    for i in 0..((sea.h+ROWS-1)/ROWS) { strips.push(Vec.with_capacity<Face>(4096)) }
+    Queue { points:Vec.with_capacity<Point>(104000), strips:move strips, sprites:[], sea, lane:0, workers:1 }
+}
+pub fn Queue.reset(mut q: Queue, sea: Sea) {
+    q.sea=sea
+    q.points.clear()
+    q.sprites.clear()
+    for strip in mut q.strips { strip.clear() }
+}
+pub fn Queue.add(mut q: Queue, model: Model, pose: Xf, cue: simd<f32,4>) {
+    let start=q.points.len().to_u32()
+    let scale=q.sea.h.to_f32()*0.001
+    let height=q.sea.h.to_f32()
+    let width=q.sea.w.to_f32()
+    for i in 0..model.mesh.pos.len() {
+        let local=model.mesh.pos[i]
+        let (p,n)=displace(model.material[i],local,model.mesh.nrm[i],q.sea.time,cue)
+        let v=xf_pt(pose,p)
+        let screen=v3(vx(v)*scale-0.5,height-vy(v)*scale-0.5,vz(v))
+        q.points.push(Point { screen,local,normal:norm(xf_dir(pose,n)),ink:model.mesh.rest[i] })
+    }
+    for tri in model.mesh.tris {
+        let a=q.points[(tri.a+start).to_u64()].screen
+        let b=q.points[(tri.b+start).to_u64()].screen
+        let c=q.points[(tri.c+start).to_u64()].screen
+        let top=fmin(vy(a),fmin(vy(b),vy(c)))
+        let bottom=fmax(vy(a),fmax(vy(b),vy(c)))
+        if top>=height || bottom<0.0 || fmax(vx(a),fmax(vx(b),vx(c)))<0.0 || fmin(vx(a),fmin(vx(b),vx(c)))>=width { continue }
+        let last=umin(q.strips.len()-1,bottom.to_u64()/ROWS)
+        let first=fmax(top,0.0).to_u64()/ROWS
+        let f=Face { a:start+tri.a,b:start+tri.b,c:start+tri.c,kind:tri.mat,cue }
+        for j in first..last+1 {
+            if q.workers==1 || j%q.workers==q.lane { q.strips[j].push(f) }
+        }
+    }
+}
+
+@inline(always)
+pub fn composite(bg: u32, fg: simd<f32,4>) -> u32 {
+    if vw(fg)>=0.999 { return rgb8(fg) }
+    if vw(fg)<=0.0 { return bg }
+    rgb8(mix3(tint(bg&0xffffff),fg,vw(fg)))
+}
+
+@inline(always)
+priv fn interp(a: simd<f32,4>, b: simd<f32,4>, c: simd<f32,4>, u: f32, v: f32) -> simd<f32,4> {
+    a+(b-a)*sp(u)+(c-a)*sp(v)
+}
+
+pub fn paint_band(q: Queue, maps: Maps, strip: u64, mut dst: [Pixel]) {
+    let s=q.sea
+    let y0=strip*ROWS
+    let height=dst.len()/s.w
+    let actor=lighting(true,s.red)
+    let prop=lighting(false,s.red)
+    let world=1000.0/s.h.to_f32()
+    for f in q.strips[strip] {
+        let a=q.points[f.a.to_u64()]
+        let b=q.points[f.b.to_u64()]
+        let c=q.points[f.c.to_u64()]
+        let p=a.screen
+        let v=b.screen
+        let r=c.screen
+        let left=fmax(0.0,-std.f32.floor(-fmin(vx(p),fmin(vx(v),vx(r))))).to_u64()
+        let right=umin(s.w-1,fmax(vx(p),fmax(vx(v),vx(r))).to_u64())
+        if left>right { continue }
+        let low=fmax(y0.to_f32(),-std.f32.floor(-fmin(vy(p),fmin(vy(v),vy(r))))).to_u64()
+        let high=umin(y0+height-1,fmax(vy(p),fmax(vy(v),vy(r))).to_u64())
+        if low>high { continue }
+        let x1=vx(v)-vx(p)
+        let y1=vy(v)-vy(p)
+        let x2=vx(r)-vx(p)
+        let y2=vy(r)-vy(p)
+        let det=x1*y2-x2*y1
+        if fabs(det)<0.000001 { continue }
+        let inv=1.0/det
+        let light=if f.kind<20 || f.kind>=60 { actor } else { prop }
+        for y in low..high+1 {
+            let row=(y-y0)*s.w
+            let dy=y.to_f32()-vy(p)
+            for x in left..right+1 {
+                let dx=x.to_f32()-vx(p)
+                let u=(dx*y2-x2*dy)*inv
+                let k=(x1*dy-dx*y1)*inv
+                if u< -0.00001 || k< -0.00001 || u+k>1.00001 { continue }
+                let z=vz(p)+u*(vz(v)-vz(p))+k*(vz(r)-vz(p))
+                let ix=row+x
+                if z<=dst[ix].depth { continue }
+                let pos=interp(a.local,b.local,c.local,u,k)
+                let n=interp(a.normal,b.normal,c.normal,u,k)
+                let ink=interp(a.ink,b.ink,c.ink,u,k)
+                let loc=v3(x.to_f32()*world,1000.0-y.to_f32()*world,z)
+                let col=shade(maps,s,light,f.kind,pos,n,ink,f.cue,loc)
+                dst[ix]=Pixel { depth:z, color:composite(dst[ix].color,col) }
+            }
+        }
+    }
+}
+
+pub fn pixels(sea: Sea) -> Vec<Pixel> {
+    let px=Vec.with_capacity<Pixel>(sea.w*sea.h)
+    for i in 0..sea.w*sea.h { px.push(Pixel { depth:-3000.0,color:0 }) }
+    px
+}
+
+// Bake the static geometry of each reef from two angles using the same
+// lighting and depth test as the moving cast. Currents are applied on read.
+pub const TILE: u64 = 512
+pub fn reef_tiles(maps: Maps, models: Vec<Model>) -> Vec<ReefTile> {
+    let tiles: Vec<ReefTile>=[]
+    let sea=Sea {w:TILE,h:TILE,time:0.0,pan:0.0,red:0.0}
+    let q=Queue.new(sea)
+    for j in 0u32..6 {
+        q.reset(sea)
+        let theta=0.4+j.to_f32()*1.09
+        let pose=mul(mul(move_by(500.0,570.0,0.0),scale1(1.42)),rot_y(theta))
+        q.add(models[(REEF+j%3).to_u64()],pose,sp(0.0))
+        let px=pixels(sea)
+        for i in 0..q.strips.len() {
+            let end=umin(px.len(),(i+1)*TILE*ROWS)
+            paint_band(q,maps,i,mut px.items.slice_mut(i*TILE*ROWS,end))
+        }
+        tiles.push(ReefTile { pixels:move px })
+    }
+    tiles
+}

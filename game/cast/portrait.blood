@@ -1,0 +1,122 @@
+/// Facial landmarks in head space. The line through the pupils is 0.10
+/// above the cheek, with the chin and crown just under half a unit away.
+namespace finding_dax
+
+priv fn oval(x: f32, y: f32, w: f32, h: f32) -> f32 {
+    gauss(x,w)*gauss(y,h)
+}
+
+priv fn brow(x: f32) -> f32 { 0.184-1.70*sq(x-0.146)-0.04*(x-0.142) }
+priv fn smile(x: f32) -> f32 { -0.190+1.27*x*x }
+priv fn eye_line(x: f32) -> f32 { 0.097-0.06*(x-0.134) }
+
+priv fn whiskers(x: f32, y: f32, z: f32) -> f32 {
+    let edge = -0.191+0.199*smooth(0.16,0.335,x)+0.119*gauss(x,0.135)
+    let side = smooth(-0.099,-0.008,z+0.16*y)
+    let mouth = fabs(y-smile(x))-0.026*sat(1.0-sq(x/0.137))
+    return smooth(0.022,-0.008,y-edge)*side*smooth(0.014,0.042,mouth+fmax(0.0,x-0.109))
+}
+
+/// Displace a continuous set of horizontal sections, keeping a round
+/// cranium behind the eye sockets and a flatter plane across the cheekbones.
+priv fn relief(x: f32, y: f32) -> f32 {
+    let ex = x-0.134
+    let ey = y-eye_line(x)
+    let mound = 0.032*oval(ex,y-brow(x),0.106,0.042)
+    let orbit = -0.042*oval(ex,ey,0.09,0.055)+0.029*oval(ex,ey,0.057,0.033)
+    let lids = 0.009*oval(ex,ey+0.028,0.065,0.012)+0.008*oval(ex,ey-0.025,0.058,0.013)
+    let cheek = 0.029*oval(x-0.183,y+0.007,0.099,0.082)
+    let bridge = 0.073*oval(x,y-0.046,0.031,0.108)
+    let tip = 0.082*oval(x,y+0.023,0.054,0.04)
+    let wing = 0.048*oval(x-0.052,y+0.036,0.028,0.030)
+    let nostril = -0.021*oval(x-0.043,y+0.047,0.018,0.012)
+    let lip = y-smile(x)
+    let lips = (0.021*gauss(lip+0.035,0.021)+0.016*gauss(lip-0.026,0.014)-0.021*gauss(lip,0.018))*gauss(x,0.117)
+    let jaw = 0.052*oval(x,y+0.287,0.204,0.159)
+    mound+orbit+lids+cheek+bridge+tip+wing+nostril+lips+jaw
+}
+
+pub fn portrait() -> Mesh {
+    let m = Mesh.new()
+    for i in 0u32..145 {
+        let y = -0.486*(PI*i.to_f32()/144.0).cos()
+        let d = sat((0.096-y)/0.582)
+        let w = sat(1.0-sq(sat((y-0.096)/0.39))-sq(sq(d))*d).sqrt()
+        let width = (0.315-0.016*smooth(0.04,-0.279,y))*w
+        let chin = 0.132*smooth(-0.163,-0.49,y)
+        for j in 0u32..152 {
+            let a = TAU*j.to_f32()/152.0
+            let x = width*a.sin()
+            let c = a.cos()
+            let z = chin+0.348*w*c
+            if c>0.0 {
+                z += (0.059*w*sq(a.sin())+relief(fabs(x),y))*smooth(0.0,0.55,c)
+            }
+            let hair = whiskers(fabs(x),y,z)
+            let p = v3(x,y,z)
+            let length = hair*(0.012+0.008*noise(p*sp(81.0)))
+            let k = m.vert(p+v3(a.sin(),-0.68,c)*sp(length),sp(0.0))
+            if i>0 {
+                let n = if j==0 { k+151 } else { k-1 }
+                m.quad(n-152,k-152,k,n,SKIN)
+            }
+        }
+    }
+    m.renormal()
+    m
+}
+
+pub fn complexion() -> simd<f32,4> { v3(0.57,0.224,0.118) }
+
+/// The lips, eyebrows and beard stay anchored to the sculpt through turns.
+pub fn features(p: simd<f32,4>, t: f32) -> simd<f32,4> {
+    let x = fabs(vx(p))
+    let y = vy(p)
+    let z = vz(p)
+    let ex = x-0.134
+    let ey = y-eye_line(x)
+    let fuzz = noise(p*v3(224.0,122.0,201.0))
+    let curl = noise(p*sp(55.0))
+    let fibre = noise(p*v3(287.0,97.0,262.0)+sp(0.81*curl))
+    let hair = v3(0.021,0.018,0.018)*sp(1.0+0.55*fuzz+0.33*curl)+g3(0.12*smooth(0.29,0.78,fibre))
+    let c = complexion()*sp(1.0+0.083*noise(p*sp(21.0))+0.039*fuzz)
+    if z< -0.09 { return c }
+    // The crescent below the cheek curls into the moustache at the mouth.
+    let coverage = whiskers(x,y+0.009+0.011*fuzz,z)
+    c = mix3(c,hair,coverage)
+    if z<0.112 { return c }
+    let warm = oval(x-0.195,y+0.017,0.082,0.062)+oval(x,y+0.042,0.076,0.037)
+    c = c*mix3(g3(1.0),v3(1.04,0.78,0.76),warm)
+    c = c*sp(1.0-0.93*oval(x-0.042,y+0.044,0.021,0.012))
+    let lip = y-smile(x)
+    let arc = sat(1.0-sq(x/0.132))
+    let mouth = fabs(lip)-0.031*arc
+    let lip_edge = smooth(0.032,0.011,mouth)*smooth(0.142,0.099,x)
+    c = mix3(c,v3(0.435,0.122,0.093)*sp(0.52+0.72*gauss(lip+0.037,0.012)),lip_edge)
+    if mouth<0.0 {
+        let ivory = v3(0.98,0.91,0.72)*sp(1.0-0.36*gauss(grid_dist(x,0.035),0.0025))
+        let teeth = smooth(-0.013,-0.007,lip)*smooth(0.128,0.074,x)
+        c = mix3(v3(0.065,0.009,0.013),ivory,teeth)
+    }
+    // Thick arched brows, a shadow in the socket and a crease over the lid.
+    let arch = y-brow(x)+0.005*fuzz
+    let brow_mask = smooth(0.036,0.007,fabs(arch)+0.011*sq(ex/0.079))*pulse(0.038,0.064,0.207,0.254,x)
+    c = mix3(c,hair,brow_mask)
+    c = c*sp(1.0-0.51*oval(ex,ey,0.098,0.056)-0.22*oval(ex,ey+0.042,0.066,0.014))
+    let blink = 1.0-0.99*gauss(t-0.61,0.074)
+    let lid = sat(1.0-sq(ex/0.065))
+    let bottom = -0.017*lid
+    let top = bottom+0.041*blink*lid
+    let open = fmin(top-ey,ey-bottom)
+    c = c*sp(1.0-0.74*oval(ex,ey-top,0.061,0.007)-0.46*oval(ex,ey-top-0.016,0.049,0.006))
+    c = c*sp(1.0-0.37*oval(ex,ey-bottom,0.067,0.004)-0.31*oval(ex,ey-bottom+0.017,0.06,0.006))
+    if open>0.0 {
+        let dx = fabs(vx(p)-0.008*(t+1.0).cos())-0.134
+        let r = (dx*dx+sq(ey-0.003)).sqrt()
+        let brown = mix3(g3(0.003),v3(0.071,0.028,0.014),smooth(0.01,0.017,r))
+        let eye = mix3(brown,v3(0.822,0.674,0.533),smooth(0.022,0.028,r))
+        let glint = oval(vx(p)-0.134*(if vx(p)>0.0 { 1.0 } else { -1.0 })+0.005,ey-0.007,0.0051,0.0051)
+        c = eye*sp(0.42+0.52*smooth(0.0,0.013,open))+g3(1.94*glint)
+    }
+    c
+}

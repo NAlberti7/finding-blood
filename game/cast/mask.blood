@@ -1,0 +1,102 @@
+namespace finding_dax
+
+/// A rigid print bent around the snout. The cut line is in pixels of
+/// portrait.png, so the original glasses, hair and beard stay in proportion.
+priv fn sheet(x: f32, y: f32) -> simd<f32,4> {
+    v3(x,y,1.612-0.217*y-0.39*x*x)
+}
+
+priv fn cutout(mut m: Mesh) {
+    let line = [
+        (259u32,24u32),(302,18),(340,22),(351,40),(390,46),(423,67),(442,85),
+        (457,111),(456,135),(475,163),(483,200),(503,223),(521,251),
+        (526,282),(511,319),(488,340),(451,346),(442,389),(424,402),
+        (416,401),(400,458),(380,496),(352,531),(322,557),(284,571),
+        (247,571),(214,557),(183,525),(161,489),(147,454),(139,410),
+        (118,408),(100,375),(91,335),(56,314),(16,311),(11,297),
+        (27,267),(22,243),(40,204),(47,167),(67,143),(53,123),
+        (85,102),(93,73),(115,51),(125,30),(163,43),(188,22),(210,14)
+    ]
+    let width = line.len().to_u32()
+    for layer in 0u32..2 {
+        for i in 0u32..13 {
+            let r = i.to_f32()/12.0
+            for j in 0u32..width {
+                let (u,v) = line[j.to_u64()]
+                let dx = (u.to_f32()-269.0)*r
+                let dy = (v.to_f32()-310.0)*r
+                let x = dx*0.00273
+                let y = 0.731-dy*0.00273
+                if layer==0 {
+                    let _ = m.point(sheet(x,y),v3((269.0+dx)/618.0,(310.0+dy)/610.0,0.0))
+                    m.stitch(i,j,width,PORTRAIT)
+                } else {
+                    let p = sheet(1.053*x,0.731+(y-0.731)*1.044)
+                    let _ = m.point(p-v3(0.0,0.0,0.012),tint(0xfff0cd))
+                    m.stitch(i,j,width,CARD)
+                }
+            }
+        }
+    }
+    // A distinct edge and a shadow where the paper rests against the shark.
+    for i in 0u32..2 {
+        for j in 0u32..width {
+            let (u,v) = line[j.to_u64()]
+            let p = sheet((u.to_f32()-269.0)*0.00273*1.053,0.731-(v.to_f32()-310.0)*0.00273*1.044)
+            let _ = m.point(p-v3(0.0,0.0,0.012+0.039*i.to_f32()),tint(0x66432e))
+            m.stitch(i,j,width,CARD)
+        }
+    }
+}
+
+priv fn thread(mut m: Mesh, p: simd<f32,4>, q: simd<f32,4>, r: f32) {
+    let cotton = tint(0xffde93)
+    m.tube(p,q,r,r,cotton,cotton,10,CORD)
+    m.egg(q,sp(r),cotton,5,CORD)
+}
+
+priv fn tie(mut m: Mesh, side: f32) {
+    let eyelet = sheet(0.407*side,0.613)+v3(0.0,0.0,0.018)
+    m.egg(eyelet,v3(0.080,0.080,0.036),tint(0x492818),10,BRASS)
+    m.egg(eyelet+v3(0.0,0.0,0.015),v3(0.069,0.069,0.039),tint(0xeaaf4b),10,BRASS)
+    m.egg(eyelet+v3(0.0,0.0,0.037),v3(0.045,0.045,0.024),tint(0x18111d),9,BRASS)
+    let knot = eyelet+v3(side*0.061,-0.023,0.087)
+    thread(mut m,eyelet+v3(0.0,0.0,0.04),knot,0.024)
+    // Run the elastic over each cheek and across the nape, ahead of the dorsal fin.
+    let path = [
+        v3(0.568,0.579,1.485),v3(0.734,0.528,1.269),v3(0.883,0.464,0.996),
+        v3(1.011,0.399,0.664),v3(1.094,0.365,0.33),v3(1.124,0.351,0.03),
+        v3(1.094,0.385,-0.304),v3(1.019,0.486,-0.555),v3(0.908,0.627,-0.743),
+        v3(0.733,0.813,-0.83),v3(0.524,0.967,-0.854),v3(0.26,1.065,-0.855),v3(0.0,1.097,-0.855)
+    ]
+    // Quadratic segments share a tangent at the midpoint between guides.
+    let p = knot
+    for i in 0..path.len() {
+        let q = path[i]*v3(side,1.0,1.0)
+        let next = if i+1<path.len() { path[i+1]*v3(side,1.0,1.0) } else { q }
+        let a = p
+        let b = mix3(q,next,0.5)
+        for j in 1u32..5 {
+            let t = j.to_f32()/4.0
+            let point = mix3(mix3(a,q,t),mix3(q,b,t),t)
+            thread(mut m,p,point,0.020)
+            p = point
+        }
+    }
+    // Small stopper knot and the loose ends of the string.
+    for d in [-1.0f32,1.0f32] {
+        let a = knot+v3(side*0.014*d,0.0,0.0)
+        thread(mut m,a+v3(0.0,0.035,-0.021),a+v3(side*0.02,-0.026,0.012),0.024)
+        let b = knot+v3(side*(0.061+0.036*d),-0.075,0.015)
+        thread(mut m,knot,b,0.015)
+        thread(mut m,b,b+v3(side*(0.016+0.029*d),-0.062+d*0.033,0.005),0.015)
+    }
+}
+
+pub fn skipper() -> Mesh {
+    let m = Mesh.new()
+    cutout(mut m)
+    tie(mut m,-1.0)
+    tie(mut m,1.0)
+    m
+}

@@ -1,0 +1,43 @@
+namespace finding_dax
+
+// Model slots are also the draw order. Only the swimmer and the two
+// dental arches change shape. The other meshes are cached.
+pub const DAX: u32 = 0
+pub const TAIL: u32 = 1
+pub const SHARK: u32 = 2
+pub const UPPER: u32 = 3
+pub const LOWER: u32 = 4
+pub const FACE: u32 = 5
+pub const REEF: u32 = 6
+pub const FISH: u32 = 9
+pub const URCHIN: u32 = 10
+pub const NETTLE: u32 = 11
+pub const PEARL: u32 = 12
+pub const AIR: u32 = 13
+pub const FLECK: u32 = 14
+pub const SPRAY: u32 = 15
+pub const SLOTS: u32 = 16
+pub const COPIES: u32 = 512
+pub const STRIDE: u64 = 16
+
+
+pub fn shape(id: u32, phase: f32, spread: f32, sneer: f32) -> Mesh {
+    if id==DAX { return portrait() }
+    if id==TAIL { return fish_body(phase) }
+    if id==SHARK { return leviathan() }
+    if id==UPPER || id==LOWER { return jaws(id==UPPER,Mouth { gape: phase, spread, sneer }) }
+    if id==FACE { return skipper() }
+    if id==FISH { return dart() }
+    if id==URCHIN { return urchin() }
+    if id==NETTLE { return nettle() }
+    if id==PEARL { return bead(GOLD) }
+    if id==SPRAY { return bead(CRIMSON) }
+    if id==AIR || id==FLECK { return bead(if id==AIR { BUBBLE } else { DUST }) }
+    reef(id-REEF)
+}
+
+pub fn write3(mut dst: [f32], k: u64, p: simd<f32,4>) {
+    dst[k] = vx(p)
+    dst[k+1] = vy(p)
+    dst[k+2] = vz(p)
+}

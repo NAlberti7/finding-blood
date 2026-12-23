@@ -1,0 +1,40 @@
+namespace finding_dax
+
+pub struct Controls {
+    axis: f32
+    target: f32
+    press: bool
+    dash: bool
+    restart: bool
+    pause: bool
+    mute: bool
+    full: bool
+}
+pub fn Controls.new() -> Controls {
+    Controls { axis:0.0,target:-1.0,press:false,
+        dash:false,restart:false,pause:false,mute:false,full:false }
+}
+pub fn Controls.reset(mut c: Controls) {
+    c.press=false
+    c.dash=false
+    c.restart=false
+    c.pause=false
+    c.mute=false
+    c.full=false
+}
+pub fn Controls.click(mut c: Controls, mode: f32, paused: bool, x: f32, y: f32) {
+    if fabs(y-TOOLS_Y)<36.0 {
+        if fabs(x-FULL_X)<36.0 { c.full=true; return }
+        if fabs(x-AUDIO_X)<36.0 { c.mute=true; return }
+        if playable(mode) && !paused && fabs(x-PAUSE_X)<36.0 { c.pause=true; return }
+    }
+    if paused { c.pause=true; return }
+    if mode==RUN {
+        if sq(x-72.0)+sq(y-928.0)<sq(54.0) { c.dash=true }
+        else { c.target=1000.0-y }
+    } else if mode==END || mode==CAUGHT {
+        let y0=if mode==END {903.0f32} else {747.0f32}
+        if fabs(x-MID)<165.0 && fabs(y0-y)<42.0 { c.restart=true }
+        else if fabs(x-MID)<210.0 && fabs(y0-105.0-y)<52.0 { c.press=true }
+    } else { c.press=true }
+}

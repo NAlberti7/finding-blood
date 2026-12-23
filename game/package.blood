@@ -1,0 +1,4 @@
+Package {
+    name: "finding_dax"
+    deps: [Dep { name: "image", source: .Blood }]
+}
